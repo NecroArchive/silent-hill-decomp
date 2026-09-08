@@ -22,6 +22,7 @@ s_PcConfig g_PcConfig = {
     .disableCulling = 1,
     .drawDistancePct = 100, /* 100 = vanilla ~61u; 200 doubles it (worth it with fog turned down) */
     .preloadChunks  = 1,
+    .openworld      = 0,
     .vsync          = 0,
     .refreshRate    = 0,
     .fpsCap         = 30,
@@ -534,6 +535,10 @@ void PcConfig_Load(const char* path)
         else if (strcmp(key, "preload_chunks") == 0)
         {
             g_PcConfig.preloadChunks = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "openworld") == 0)
+        {
+            g_PcConfig.openworld = (atoi(value) != 0);
         }
         else if (strcmp(key, "vsync") == 0)
         {

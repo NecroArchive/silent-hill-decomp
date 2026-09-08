@@ -2,6 +2,7 @@
 #include "map_registry.h"
 #include "map_overlay_loader.h"
 #include "pc_config.h"
+#include "pc_openworld.h"
 #include "sh_log.h"
 #include <string.h>
 #include <stdio.h>
@@ -242,6 +243,10 @@ void MapRegistry_Load(e_MapIdx id)
         /* NPCs are wiped on map load; debug-spawn slot flags go with them. */
         Pc_NpcDebugSpawnClearAll();
     }
+
+    /* Open-world island merging rewrites this fresh header's positional data
+     * for the moved rooms, so it has to run before anything reads it. */
+    Pc_Openworld_OnMapLoad((int)id);
 
     /* SH_LOG (not SH_DBG_ECHO): a per-map-load diagnostic belongs in the debug
      * log/console, not the top-left system-message toast that shows while the

@@ -1,4 +1,5 @@
 #include "game.h"
+#include "pc_openworld.h"
 #include "inline_no_dmpsx.h"
 #ifdef SH_PC_PORT
 #include <stdlib.h>
@@ -1789,6 +1790,44 @@ s32 Map_ChunkLoad(s_MapTerrain* map, q19_12 posX0, q19_12 posZ0, q19_12 posX1, q
     }
     } /* close scanMin/scanMax block */
 
+    /* Every island of the merged cluster is part of the player's room and must
+     * be resident whatever cell the streaming window is centred on. */
+    {
+        s32 owIdx;
+        for (owIdx = 0; owIdx < Pc_Openworld_IslandCount(); owIdx++)
+        {
+            s32 owCellX, owCellZ;
+            if (!Pc_Openworld_IslandCell(owIdx, &owCellX, &owCellZ))
+            {
+                break;
+            }
+            chunkIdx = Map_IpdIdxGet(owCellX, owCellZ);
+            if (chunkIdx == NO_VALUE || Map_IsIpdPresentCheck(map->activeChunks, owCellX, owCellZ))
+            {
+                continue;
+            }
+            chunk = Ipd_FreeChunkFind(map->activeChunks, map->isExterior);
+            if (chunk == NULL)
+            {
+                continue;
+            }
+            if (Fs_QueueEntryLoadStatusGet(chunk->queueIdx) >= ChunkLoadState_Loaded &&
+                chunk->ipdHdr->isLoaded)
+            {
+                Lm_MaterialRefCountDec(chunk->ipdHdr->lmHdr);
+            }
+            chunk->materialCount = 0;
+            curQueueIdx = Ipd_LoadStart(chunk, chunkIdx, owCellX, owCellZ, posX0, posZ0, posX1, posZ1, map->isExterior);
+            if (curQueueIdx != NO_VALUE)
+            {
+                queueIdx                     = curQueueIdx;
+                chunk->outsideCount          = 0;
+                chunk->paddedDistanceToEdge0 = Q12(0.0f);
+                chunk->paddedDistanceToEdge1 = Q12(0.0f);
+            }
+        }
+    }
+
     return queueIdx;
 }
 
@@ -1943,6 +1982,16 @@ void Ipd_ActiveChunksSample(s_MapTerrain* map, q19_12 posX0, q19_12 posZ0, q19_1
 
 void Ipd_DistanceToEdgeCalc(s_Chunk* chunk, q19_12 posX0, q19_12 posZ0, q19_12 posX1, q19_12 posZ1, bool isExterior) // 0x80043338
 {
+#ifdef SH_PC_PORT
+    /* Measure against the island's MOVED cell box, or a merged room the
+     * player stands in counts as "outside" every frame and gets evicted. */
+    {
+        q19_12 owOffX, owOffZ;
+        Pc_Openworld_CellOffsetQ12(chunk->cellX, chunk->cellZ, &owOffX, &owOffZ);
+        posX0 -= owOffX; posZ0 -= owOffZ;
+        posX1 -= owOffX; posZ1 -= owOffZ;
+    }
+#endif
     chunk->paddedDistanceToEdge0  = Ipd_PaddedDistanceToEdgeGet(posX0, posZ0, chunk->cellX, chunk->cellZ, isExterior);
     chunk->paddedDistanceToEdge1 = Ipd_PaddedDistanceToEdgeGet(posX1, posZ1, chunk->cellX, chunk->cellZ, isExterior);
 }
@@ -2967,6 +3016,9 @@ bool Ipd_CellPositionMatchCheck(s_Chunk* chunk, s_MapTerrain* map)
      * interiors keep 16 resident slots and loads are synchronous now. */
     if (!map->isExterior)
     {
+        /* Merged islands are one space with the player's room: always draw. */
+        if (Pc_Openworld_CellIsIsland(chunk->cellX, chunk->cellZ))
+            return true;
         /* The player's own cell always draws. */
         if (chunk->cellX == map->cellX && chunk->cellZ == map->cellZ)
             return true;
@@ -3176,6 +3228,10 @@ void IpdHeader_FixOffsets(s_IpdHeader* ipdHdr, s_LmHeader** lmHdrs, s32 lmHdrCou
     }
     Ipd_HeaderModelLinkObjectLists(ipdHdr, lmHdrs, lmHdrCount);
     Ipd_HeaderModelBufferLinkObjectLists(ipdHdr, ipdHdr->modelInfo);
+#ifdef SH_PC_PORT
+    /* Instances are linked and collision parsed: apply the island edits. */
+    Pc_Openworld_OnChunkReformatted(ipdHdr);
+#endif
 }
 
 void Ipd_MaterialsLoad(s_IpdHeader* ipdHdr, s_ActiveChunkTextures* fullPageActiveTexs, s_ActiveChunkTextures* halfPageActiveTexs, e_FsFile fileIdx) // 0x80043C7C
@@ -3359,6 +3415,16 @@ void Ipd_ChunkDraw(s_IpdHeader* ipdHdr, q19_12 posX, q19_12 posZ, GsOT* ot, bool
     // Compute cell boundary position.
     cellBoundX = ipdHdr->cellX * Q12_TO_Q8(CHUNK_CELL_SIZE);
     cellBoundZ = ipdHdr->cellZ * Q12_TO_Q8(CHUNK_CELL_SIZE);
+#ifdef SH_PC_PORT
+    /* Merged island: every instance and billboard is cell-relative, so the
+     * island's offset rides on the cell origin. */
+    {
+        s32 owOffX, owOffZ;
+        Pc_Openworld_ChunkOffsetQ8(ipdHdr, &owOffX, &owOffZ);
+        cellBoundX += owOffX;
+        cellBoundZ += owOffZ;
+    }
+#endif
 
     // Compute subcells.
     subcellX = FLOOR_TO_STEP(geomX - cellBoundX, CHUNK_SUBCELL_SIZE);
@@ -3555,6 +3621,18 @@ s_IpdCollisionData* Ipd_CollisionDataGet(q19_12 posX, q19_12 posZ) // 0x800426E4
     s_IpdHeader* ipdHdr;
     s_Chunk*     curChunk;
 
+#ifdef SH_PC_PORT
+    /* A merged island's interior overlaps another cell's box once moved, so
+     * the island that authored the point answers before any cell lookup. */
+    {
+        s_IpdCollisionData* owColl;
+        if (Pc_Openworld_CollisionDataAt(posX, posZ, &owColl))
+        {
+            return owColl;
+        }
+    }
+#endif
+
     // Convert position to geometry space.
     geomX = Q12_TO_Q8(posX);
     geomZ = Q12_TO_Q8(posZ);
@@ -3645,6 +3723,13 @@ s_IpdCollisionData** Ipd_ActiveChunksCollisionDataGet(s32* collDataIdx) // 0x800
         if (g_PcChunkCollisionLocalScope && g_PcConfig.preloadChunks && g_Map.isExterior &&
             !(curChunk->cellX >= (g_Map.cellX - 1) && (g_Map.cellX + 1) >= curChunk->cellX &&
               curChunk->cellZ >= (g_Map.cellZ - 1) && (g_Map.cellZ + 1) >= curChunk->cellZ))
+        {
+            curChunk++;
+            continue;
+        }
+        /* Merged islands overlap each other's cell boxes; a relocated room's
+         * ceiling bands must not act as walls inside its neighbour. */
+        if (!Pc_Openworld_ChunkCollisionInScope(curChunk))
         {
             curChunk++;
             continue;

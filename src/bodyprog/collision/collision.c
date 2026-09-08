@@ -1,4 +1,5 @@
 #include "game.h"
+#include "pc_openworld.h"
 #include "inline_no_dmpsx.h"
 
 #include <psyq/gtemac.h>
@@ -530,7 +531,11 @@ bool Collision_CharaCollisionSetup(s_CollisionResult* collResult, const VECTOR3*
      * Collision_CollidableCharasGet run (setting collDataIdx/charaCount) before
      * those counts are read as later args. x86-64 evaluates right-to-left, so the
      * counts would be read uninitialized. Hoist the calls into locals first. */
+    /* Scope merged-island chunks to the segment this pass tests. */
+    Pc_Openworld_CollQuerySet(chara->position.vx, chara->position.vz,
+                              chara->position.vx + offsetCpy.vx, chara->position.vz + offsetCpy.vz);
     s_IpdCollisionData** _collDataPtrs = Ipd_ActiveChunksCollisionDataGet(&collDataIdx);
+    Pc_Openworld_CollQueryClear();
     s_SubCharacter**     _charas       = Collision_CollidableCharasGet(&charaCount, chara, true);
     return func_8006A4A8(collResult, &offsetCpy, &cylinder, cond,
                          _collDataPtrs, collDataIdx, NULL, 0,
@@ -641,7 +646,10 @@ s32 func_8006A42C(s_CollisionResult* collResult, const VECTOR3* offset, const s_
 #ifdef SH_PC_PORT
     /* See note in Collision_CharaCollisionSetup: hoist so collDataIdx is set
      * before it's read as a later arg (x86-64 right-to-left arg evaluation). */
+    Pc_Openworld_CollQuerySet(cylinder->position.vx, cylinder->position.vz,
+                              cylinder->position.vx + offsetCpy.vx, cylinder->position.vz + offsetCpy.vz);
     s_IpdCollisionData** _collDataPtrs = Ipd_ActiveChunksCollisionDataGet(&collDataIdx);
+    Pc_Openworld_CollQueryClear();
     return func_8006A4A8(collResult, &offsetCpy, cylinder, false,
                          _collDataPtrs, collDataIdx, NULL, 0, NULL, 0);
 #else
@@ -1325,7 +1333,15 @@ bool func_8006B318(s_CollisionState* state, const s_IpdCollisionData* collData, 
     s_IpdCollSubcell* subcell;
 
     subcell = &collData->subcells[subcellIdx];
-    
+
+#ifdef SH_PC_PORT
+    /* Door split lines the merged cluster opened: not a wall any more. */
+    if (Pc_Openworld_WallDisabled(collData, subcellIdx))
+    {
+        return false;
+    }
+#endif
+
     /** @note Alternative collision enabling?
      * As noted briefly in `e_CollisionTriggerFlags` the game contains two flags (three, but one is unused)
      * which specifically enable certain collisions under specific game events, see for example the school

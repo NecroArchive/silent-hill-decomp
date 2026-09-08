@@ -1,4 +1,5 @@
 #include "game.h"
+#include "pc_openworld.h"
 
 #ifdef SH_PC_PORT
 #include "sh_log.h"
@@ -1252,6 +1253,13 @@ void AreaLoad_UpdatePlayerPosition(void) // 0x80039F30
         D_800BCDB0 = s_PC_D_800BCDB0_Backup;
     }
     s_PC_D_800BCDB0_Saved = 0;
+
+    /* An arrival copied from ANOTHER map's point table is in this map's
+     * original space; this map's own points were already moved at load. */
+    if (g_SysWork.processFlags == ProcessFlag_OverlayTransition)
+    {
+        Pc_Openworld_RelocateOriginal(&D_800BCDB0.positionX, &D_800BCDB0.positionZ);
+    }
 #endif
     Chara_PositionSet(&D_800BCDB0);
 #ifdef SH_PC_PORT

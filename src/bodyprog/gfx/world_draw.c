@@ -1,4 +1,5 @@
 #include "game.h"
+#include "pc_openworld.h"
 #ifdef SH_PC_PORT
 #include <stdio.h>
 #include "sh_log.h"
@@ -255,7 +256,8 @@ void Ipd_PlayerChunkInit(s_MapOverlayHdr* mapHdr, s32 playerPosX, s32 playerPosZ
      * room should be, popping floor patches, and no collision for
      * visible-but-unloaded neighbors. */
     if (flags & MapFlag_Interior) {
-        activeIpdCount = 16;
+        /* Merged islands stay resident on top of the ordinary window. */
+        activeIpdCount = Pc_Openworld_Active() ? 32 : 16;
     } else if (activeIpdCount < 4) {
         activeIpdCount = 4;
     }
@@ -546,6 +548,18 @@ void WorldGfx_ObjectAdd(s_WorldObjectModel* model, const VECTOR3* pos, const SVE
     s32            i;
     s32            lmIdx;
     s_WorldObject* obj;
+#ifdef SH_PC_PORT
+    /* Map code places world objects with hard-coded original coordinates; a
+     * merged island's objects must follow the island. */
+    VECTOR3        owPos;
+
+    if (Pc_Openworld_Active())
+    {
+        owPos = *pos;
+        Pc_Openworld_RelocateOriginal(&owPos.vx, &owPos.vz);
+        pos = &owPos;
+    }
+#endif
 
     // Check if array of world objects to draw is full.
     if (g_WorldGfxWork.objectCount < ARRAY_SIZE(g_WorldGfxWork.objects))

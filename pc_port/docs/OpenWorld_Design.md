@@ -1,0 +1,107 @@
+# Open World Experiment (openworld branch)
+
+Status: FIRST CLUSTER BUILT, AWAITING IN-GAME TEST (2026-09-08).
+Cluster: Midwich Elementary 1F, central hall (SC0300) + lobby (SC0200), map1_s00.
+
+## What the retail data looks like
+
+Every interior map is a packing of self-contained room islands. One IPD chunk
+covers one 40u cell (`SCxxzz.IPD`, hex cell coords in the name and in header
+bytes 2-3), and the room inside sits near the cell centre with 16-28u of dead
+space to the next island. Every door is a `SysState_LoadRoom` event: fade to
+black, `Chara_PositionSet` on the destination map point, reload. The two sides
+of a door are two map points that lie ON their own room's door plane:
+
+| door | hall side (SC0300) | lobby side (SC0200) |
+|---|---|---|
+| map point | 33 = (140.0, 18.4), faces +Z | 38 = (100.0, 23.2), faces -Z |
+| wall plane (collision) | split line 40, z = 18.41, x 137.61..142.41 | split line 27, z = 23.18, x 98.60..101.47 |
+| door leaf quads | baked into `SC2FT5`, x 138.4..141.6 | baked into `NU_BACK2`/`NULL1`, x 98.6..101.5 |
+| painted neighbour | `NU_BACK0` + `NU2_FAR` (a fake lobby south of the wall) | north half of `NU_BACK2`, `WWI_HIDE`/`WW22_HID`/`2UU_HIDE`/`XLIGHT_H` at z >= 24 (a fake hall) |
+
+So the exact offset that makes the doorways coincide is simply
+`P33 - P38 = (+40.0, -4.8)`. With the lobby moved by that, its west wall
+(x 96.8 -> 136.8) lands on the hall's reception-annex east wall (136.79): the
+floor plan is consistent.
+
+## Model: ORIGINAL vs MERGED space
+
+- ORIGINAL = the disc's coordinates. Map code, IPD files, and other maps'
+  arrival points use it.
+- MERGED = original + the island's offset. The player, NPCs, renderer and
+  collision live here.
+
+The anchor island (the hall) has offset 0. Everything below is in
+`pc_port/src/pc_openworld.c`; every hook is behind `Pc_Openworld_Active()`
+(config `openworld = 1` and the current map has a cluster), so the mode off is
+byte-for-byte vanilla.
+
+## What moves an island
+
+1. **Geometry.** `Ipd_ChunkDraw` positions every instance and billboard at
+   `cellX*40u + instance.t`; the offset is added to that cell origin.
+2. **Collision.** The whole block is relative to `collisionData.positionX/Z`
+   (q8), so shifting the anchor moves every split line, floor and obstacle
+   (`Pc_Openworld_OnChunkReformatted`, run at the end of `IpdHeader_FixOffsets`
+   so it re-applies after every reload).
+3. **Header data.** `MapRegistry_Load` hands out a fresh DLL header copy each
+   load; `Header_Relocate` moves map points (POIs and LoadRoom arrivals only -
+   LoadOverlay arrivals are in the destination map's space), camera rects
+   (`VC_ROAD_DATA.lim_sw/lim_rd`, q4), NPC spawns and collision triggers whose
+   original position falls in a moved island's cell.
+4. **Room index.** `mapRoomIdxGet` is wrapped: merged position -> original ->
+   the map's own function, so BGM/room logic keep working.
+5. **Arrivals from other maps** (`AreaLoad_UpdatePlayerPosition`, only on
+   `ProcessFlag_OverlayTransition`) and **hard-coded world-object poses**
+   (`WorldGfx_ObjectAdd`) are translated original -> merged on the fly.
+6. **Streaming.** Island chunks always draw (`Ipd_CellPositionMatchCheck`),
+   are always loaded (`Map_ChunkLoad` tail), measure their distance against
+   the MOVED cell box (`Ipd_DistanceToEdgeCalc`, or they would be evicted as
+   "outside"), and interiors get 32 resident slots instead of 16.
+
+## Opening the door
+
+Collision here is not walls-as-segments: each split line carries the floor
+surface index on each side (255 = none), and the height pass takes the
+highest listed floor of the player's 2u subcell plus the "current side"
+surface of the nearest lines. A room's outer band (between its inner wall
+outline and its outer rectangle) lists the ceiling-height surface, which is
+what makes walls solid. Consequences:
+
+- **Islands must be scoped.** After the move, the hall's band (z 15.6..18.4)
+  lies inside the lobby. `Pc_Openworld_CollQuerySet` records the segment each
+  wall pass is about to test; `Ipd_ActiveChunksCollisionDataGet` drops island
+  chunks whose authored interior rectangles (`scope`) contain neither end, and
+  `Ipd_CollisionDataGet` answers a point from the island whose interior holds
+  it. Scope rectangles are authored per island in original coordinates.
+- **Door lines are disabled, not cut.** `func_8006B318` returns false for the
+  listed split lines: hall 40; lobby 27 (door run), 7 (ceiling rect north edge,
+  z 23.59) and 3 (floor rect north edge, z 23.84). The last two sit inside the
+  hall after the move and would read as a 3.4u step / a void when crossed.
+  Splitting a line properly would need new split vertices and rebuilt per-cell
+  index lists; disabling the whole run is fine because the neighbour's own
+  wall still blocks everything outside the doorway.
+- **Door leaves and painted neighbours.** Prims whose four vertices fall
+  inside an authored box are removed from single-instance models (the prim
+  array is compacted in the chunk buffer); multi-instance models (handle bars,
+  transoms, backdrop windows) are hidden per instance by NULLing
+  `modelHdr`, which `Ipd_ChunkDraw` already skips.
+- **The LoadRoom pair** (MAP_EVENTS 39/40) is skipped in `Event_Update`.
+
+## Known gaps / next steps
+
+- Camera rays (`Ray_TraceRun`) are not scoped; the camera may still see the
+  hall's band lines while in the lobby. Scope them if the camera misbehaves.
+- The paper map / minimap marker uses the merged position (wrong on the map
+  for a moved room). Un-relocate for the map screen if it matters.
+- The `LobbyArrows` map mark never gets set (its door never fires).
+- Saves made inside a moved room with the mode on load in the void with it off.
+- Door frame: the two wall planes are ~0.2u apart with no jamb geometry; a
+  thin gap is visible at the sides of the opening.
+- Extending: each new room = one `s_OwIsland` (offset from its door pair's map
+  points, scope rects from its inner wall outline, the door lines from the
+  collision dump, cut boxes/hides from the model list). `scratchpad/sc_dump.py`
+  in the TrenchBroom repo's `sh1fmt` parser prints all of it per chunk. Rooms
+  with hard-coded positions in map code (e.g. `Map_WorldObjectsInit`) are
+  covered by the `WorldGfx_ObjectAdd` hook; other hard-coded coordinates in
+  event functions are not.

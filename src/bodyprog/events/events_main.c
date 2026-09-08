@@ -1,4 +1,5 @@
 #include "game.h"
+#include "pc_openworld.h"
 
 #include <psyq/libetc.h>
 #include <psyq/libpad.h>
@@ -117,6 +118,14 @@ void Event_Update(bool disableButtonEvents) // 0x800373CC
         {
             break;
         }
+
+#ifdef SH_PC_PORT
+        /* Door teleports between merged rooms: the doorway is walked through. */
+        if (Pc_Openworld_EventSuppressed(_eventIdx))
+        {
+            continue;
+        }
+#endif
 
         // `requiredEventFlag`: if set, EventFlag that must be set for event to trigger?
         // `disabledEventFlag`: if set, EventFlag that must not be set for event to trigger?

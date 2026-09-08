@@ -53,6 +53,7 @@ typedef struct {
     int disableCulling;  /* 1 = render all objects regardless of view angle */
     int drawDistancePct; /* per-poly far cap as a % of vanilla ~61u; 200 = ~122u. Worth raising with fog turned down */
     int preloadChunks;   /* 1 = load all IPD chunks at map init instead of streaming */
+    int openworld;       /* 1 = experimental island merging (pc_openworld.c): merged rooms share one space, no door fades */
     int vsync;           /* 0 = off (uncapped), 1 = on, -1 = adaptive */
     int refreshRate;     /* target refresh rate in hz (0 = display default); fullscreen only */
     int fpsCap;          /* gameplay fps cap: 0 = uncapped, 30 = PSX-accurate, 60 = smooth */
