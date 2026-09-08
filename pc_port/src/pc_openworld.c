@@ -466,11 +466,18 @@ void Pc_Openworld_OnMapLoad(int mapIdx)
         return;
     }
 
+    /* MapOverlay_Load closes and reopens the DLL, so this header is normally
+     * a fresh copy. Our wrapper already installed means the same image came
+     * back: its data is relocated already and must not move twice. */
+    if (g_MapOverlayHdr.mapRoomIdxGet == Ow_RoomIdxGet)
+    {
+        return;
+    }
+
     Header_Relocate(&g_MapOverlayHdr);
 
     /* Room-index lookups get merged positions; hand the map's own function
-     * original ones. The header is a fresh DLL copy per load, so the saved
-     * original is always the real function, never our wrapper. */
+     * original ones. */
     s_origRoomIdxGet = g_MapOverlayHdr.mapRoomIdxGet;
     if (s_origRoomIdxGet != NULL)
     {
