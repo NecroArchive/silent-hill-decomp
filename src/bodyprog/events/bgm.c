@@ -1,4 +1,5 @@
 #include "game.h"
+#include "pc_openworld.h"
 
 #include <psyq/libetc.h>
 #include <psyq/libpad.h>
@@ -377,6 +378,12 @@ void Game_MapRoomIdxUpdate(void) // 0x80036420
     {
         newMapRoomIdx = g_MapOverlayHdr.mapRoomIdxGet(posX, posZ);
     }
+#ifdef SH_PC_PORT
+    if (newMapRoomIdx != g_SavegamePtr->mapRoomIdx)
+    {
+        Pc_Openworld_OnRoomChanged(g_SavegamePtr->mapRoomIdx, newMapRoomIdx);
+    }
+#endif
     g_SavegamePtr->mapRoomIdx = newMapRoomIdx;
 
     #undef playerChara

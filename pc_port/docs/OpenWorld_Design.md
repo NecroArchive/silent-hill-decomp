@@ -1,9 +1,12 @@
 # Open World Experiment (openworld branch)
 
-Status: hall + lobby TESTED GOOD by the user (2026-09-08). Courtyard island and
-swinging door leaves BUILT, AWAITING IN-GAME TEST.
+Status: hall + lobby + courtyard + swinging doors TESTED GOOD by the user
+(2026-09-08, "works way better than I thought"). Second pass BUILT, AWAITING
+TEST: mirrored leaves, courtyard nudge, backdrop cut fix, camera rects, weather
+on room change, north corridor island.
 Cluster: Midwich Elementary 1F, map1_s00: central hall (SC0300, anchor), lobby
-(SC0200, +40 / -4.8), courtyard (SCFFFE, +159.7 / +92.1, dropped 0.6).
+(SC0200, +40 / -4.8), courtyard (SCFFFE, +159.75 / +92.3, dropped 0.6), north
+corridor (SC0304, +6.55 / -148.24).
 
 ## What the retail data looks like
 
@@ -126,21 +129,48 @@ the side is latched until they leave the zone, then the door closes. First-
 order approach, 10/s opening, 4/s closing, on `g_DeltaTime`. Leaves carry no
 collision; the doorway lines are already open.
 
+## Second-pass findings (from the first courtyard test)
+
+- **Painted neighbours share models with real geometry.** The hall's
+  `NU_BACK0` is the painted lobby AND the reception annex's walls (mesh 4,
+  z >= 16). Hiding the model opened black holes; it is now cut per mesh.
+- **Exact coplanarity between islands z-fights.** The porch block's side walls
+  sat on the alcove's planes and the yard's 1.2u facade straddled the hall's
+  zero-thickness wall by 0.17. The yard is nudged +0.05 / +0.2 off door-exact.
+- **Camera switch rects are per island and can cover the neighbour.** The
+  yard's chase path covered the whole yard box, which after the move included
+  the hall's alcove, while the hall's path stopped 2u short of it. Cluster
+  `camPatches` edit `lim_sw` rects (original q4) before relocation.
+- **Weather travels with the door transition.** `SysState_LoadArea_Update`
+  sets `g_SysWork.field_2349` from the arrival point's `field_4_5` (0 keep,
+  1 none, 2 snow) and the map marks the door's paper-map flag. Walking through
+  skipped both, so the yard's snow followed the player inside.
+  `Pc_Openworld_OnRoomChanged` (from `Game_MapRoomIdxUpdate`) finds the
+  suppressed door whose trigger is in the old room and arrival in the new one,
+  sets the flag, and re-runs `enviromentSet` + `particlesUpdate(.., 0)` the way
+  `GameBoot_NpcInit` does.
+- **Leaves were single-faced** where the hidden neighbour copy used to face the
+  other way. `Leaf_Draw` emits a mirrored twin per opaque prim (vertices 0<->1,
+  2<->3 with UVs and lighting slots).
+- **North corridor depth mismatch.** Its alcove is 1.53 deep, the yard's north
+  porch 1.8 to the facade's inner face, so door-exact placement puts the facade
+  0.27 inside the corridor. It sits flush with the facade instead; the leaf
+  hinges land on the porch notch (138.83 / 141.27 vs 138.85 / 141.25) and a
+  0.27 slit shows at the doorway sides.
+
 ## Known gaps / next steps
 
 - Camera rays (`Ray_TraceRun`) are not scoped; the camera may still see the
   hall's band lines while in the lobby. Scope them if the camera misbehaves.
 - The paper map / minimap marker uses the merged position (wrong on the map
   for a moved room). Un-relocate for the map screen if it matters.
-- The `LobbyArrows` map mark never gets set (its door never fires).
 - Saves made inside a moved room with the mode on load in the void with it off.
 - Door frame: the two wall planes are ~0.2u apart with no jamb geometry; a
   thin gap may be visible at the sides of the opening.
 - Only the player pushes doors; NPCs walk through closed leaves.
-- Swing direction sign was derived, not yet seen: if a leaf swings into the
-  wall, flip `dirSign` in `Doors_Reset`.
-- The courtyard's north door (POI 4 -> SC0304, point 6) is still a normal
-  teleport; merging the north corridor is the next island.
+- Swing direction confirmed in the first test.
+- North corridor: 0.27 slit at the doorway sides (see above); its east/west
+  doors (DOOR9_HI at x 123.9 / 143.2) are still teleports.
 - Extending: each new room = one `s_OwIsland` (offset from its door pair's map
   points, scope rects from its inner wall outline, the door lines from the
   collision dump, cut boxes/hides from the model list). `scratchpad/sc_dump.py`

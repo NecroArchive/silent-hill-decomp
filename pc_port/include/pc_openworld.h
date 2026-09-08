@@ -56,6 +56,10 @@ int  Pc_Openworld_WallDisabled(const s_IpdCollisionData* collData, s32 wallIdx);
 /* Map events (door teleports between merged rooms) that must not fire. */
 int  Pc_Openworld_EventSuppressed(s32 eventIdx);
 
+/* Game_MapRoomIdxUpdate: the player's room index changed. Applies the weather
+ * and paper-map mark a suppressed door transition would have applied. */
+void Pc_Openworld_OnRoomChanged(s32 oldRoom, s32 newRoom);
+
 /* Swinging door leaves: advance the swing and submit the leaves. Called once
  * per frame after the world chunks (Ipd_ChunkCheckDraw). */
 void Pc_Openworld_DoorsDraw(GsOT* ot, s32 drawArg);

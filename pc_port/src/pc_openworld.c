@@ -11,6 +11,7 @@
 #include "bodyprog/view/enums.h"
 #include "bodyprog/view/vw_calc.h"
 #include "bodyprog/screen/screen_data.h"
+#include "bodyprog/savegame.h"
 #include "map_registry.h"
 #include "pc_config.h"
 #include "sh_log.h"
@@ -98,15 +99,26 @@ typedef struct
     int                 ruleCount;
 } s_OwDoor;
 
+/* Camera path switch-rect edit, ORIGINAL q4 (units * 16); OW_KEEP leaves a
+ * side alone. Applied before the rects are relocated. */
+#define OW_KEEP 0x7FFF
 typedef struct
 {
-    int               mapIdx;
-    const s_OwIsland* islands;
-    int               islandCount;
-    const u8*         events; /* MAP_EVENTS indices suppressed */
-    int               eventCount;
-    const s_OwDoor*   doors;
-    int               doorCount;
+    u8  path;
+    s16 minX, maxX, minZ, maxZ;
+} s_OwCamPatch;
+
+typedef struct
+{
+    int                 mapIdx;
+    const s_OwIsland*   islands;
+    int                 islandCount;
+    const u8*           events; /* MAP_EVENTS indices suppressed */
+    int                 eventCount;
+    const s_OwDoor*     doors;
+    int                 doorCount;
+    const s_OwCamPatch* camPatches;
+    int                 camPatchCount;
 } s_OwCluster;
 
 /* ------------------------------------------------------------------------
@@ -130,8 +142,16 @@ static const s_OwRect s_m1s00HallScope[] = {
  * north wall @ 23.17 (courtyard door); 3 / 20 = floor / ceiling rect north
  * edges @ 23.80 / 24.30, which sit in the courtyard porch after the merge. */
 static const u8 s_m1s00HallWallsOff[] = { 40, 32, 3, 20 };
-static const s_OwHide s_m1s00HallHides[] = {
-    { "NU_BACK0", -OW_INF, OW_INF, -OW_INF, OW_INF },          /* painted lobby seen through the door */
+/* NU_BACK0 is mostly the painted lobby seen through the door, but its mesh 4
+ * also holds the reception annex's real walls (x 130.4..136.8, z >= 16.0);
+ * hiding the whole model opened black holes there. */
+#define OW_HALL_BACKDROP { OWQ8(129.0f), OWQ8(145.0f), OWQ8(-8.0f), OWQ8(1.0f), OWQ8(10.0f), OWQ8(18.45f) }
+static const s_OwCut s_m1s00HallCuts[] = {
+    { "NU_BACK0", 0, OW_HALL_BACKDROP },
+    { "NU_BACK0", 1, OW_HALL_BACKDROP },
+    { "NU_BACK0", 2, OW_HALL_BACKDROP },
+    { "NU_BACK0", 3, OW_HALL_BACKDROP },
+    { "NU_BACK0", 4, { OWQ8(129.0f), OWQ8(145.0f), OWQ8(-8.0f), OWQ8(1.0f), OWQ8(10.0f), OWQ8(15.99f) } },
 };
 
 static const s_OwRect s_m1s00LobbyScope[] = {
@@ -155,39 +175,64 @@ static const s_OwHide s_m1s00LobbyHides[] = {
     { "WWI_HIDE",  -OW_INF, OW_INF, OWQ8(23.0f), OWQ8(23.5f) }, /* transom; the hall keeps its own */
 };
 
+/* The yard between its two porch blocks (facade collision lines z -70.5 and
+ * -50.9); the porch notches run to each door plane. */
 static const s_OwRect s_m1s00YardScope[] = {
-    { OWQ8(-28.7f), OWQ8(-22.9f), OWQ8(-70.5f), OWQ8(-51.9f) }, /* west of the porch */
-    { OWQ8(-16.5f), OWQ8(-10.7f), OWQ8(-70.5f), OWQ8(-51.9f) }, /* east of the porch */
-    { OWQ8(-22.9f), OWQ8(-16.5f), OWQ8(-68.5f), OWQ8(-51.9f) }, /* in front of the porch */
-    { OWQ8(-20.9f), OWQ8(-18.5f), OWQ8(-68.9f), OWQ8(-68.5f) }, /* porch notch to the door plane */
+    { OWQ8(-28.7f), OWQ8(-22.9f), OWQ8(-70.5f), OWQ8(-50.9f) }, /* west of the porches */
+    { OWQ8(-16.5f), OWQ8(-10.7f), OWQ8(-70.5f), OWQ8(-50.9f) }, /* east of the porches */
+    { OWQ8(-22.9f), OWQ8(-16.5f), OWQ8(-68.5f), OWQ8(-52.9f) }, /* between the porch faces */
+    { OWQ8(-20.9f), OWQ8(-18.5f), OWQ8(-69.2f), OWQ8(-68.5f) }, /* south notch to the door plane */
+    { OWQ8(-20.9f), OWQ8(-18.5f), OWQ8(-52.9f), OWQ8(-52.2f) }, /* north notch to the door plane */
 };
-/* 12 / 13 = the door plane run -20.9..-18.5 @ z -68.9; 146 = the porch
- * floor's edge on the same plane. */
-static const u8 s_m1s00YardWallsOff[] = { 12, 13, 146 };
+/* South door: 12 / 13 = plane run -20.9..-18.5 @ z -68.9, 146 = porch floor
+ * edge on it. North door: 27 = plane run @ z -52.5, 153 = porch floor edge. */
+static const u8 s_m1s00YardWallsOff[] = { 12, 13, 146, 27, 153 };
 static const s_OwHide s_m1s00YardHides[] = {
-    { "GATE_HID", OWQ8(-21.5f), OWQ8(-18.0f), OWQ8(-69.2f), OWQ8(-68.4f) }, /* south gate leaves; the hall's door serves */
+    { "GATE_HID", -OW_INF, OW_INF, -OW_INF, OW_INF }, /* both gates; the rooms' own doors serve */
 };
+
+/* North corridor (SC0304, room 16): its alcove (z 188.31..189.84) is the yard's
+ * north porch. The yard's door line sits at merged 39.8 but the porch is 0.27
+ * shallower than the alcove, so the corridor is placed with its wall flush
+ * with the facade's inner face (merged 41.6) rather than door-plane exact. */
+static const s_OwRect s_m1s00CorrScope[] = {
+    { OWQ8(123.97f), OWQ8(143.1f),  OWQ8(189.84f), OWQ8(193.11f) }, /* corridor */
+    { OWQ8(130.3f),  OWQ8(136.68f), OWQ8(188.31f), OWQ8(189.84f) }, /* courtyard-door alcove */
+};
+/* 8 = alcove south wall (door plane) @ 188.31; 16 / 2 = floor / ceiling rect
+ * south edges @ 187.66 / 186.58, which land in the porch after the move. */
+static const u8 s_m1s00CorrWallsOff[] = { 8, 16, 2 };
 
 static const s_OwIsland s_m1s00Islands[] = {
     { 3, 0, 0, 0, 0,
       s_m1s00HallScope, ARRAY_SIZE(s_m1s00HallScope),
       s_m1s00HallWallsOff, ARRAY_SIZE(s_m1s00HallWallsOff),
-      NULL, 0,
-      s_m1s00HallHides, ARRAY_SIZE(s_m1s00HallHides) },
+      s_m1s00HallCuts, ARRAY_SIZE(s_m1s00HallCuts),
+      NULL, 0 },
     { 2, 0, OWQ8(40.0f), 0, OWQ8(-4.8f),
       s_m1s00LobbyScope, ARRAY_SIZE(s_m1s00LobbyScope),
       s_m1s00LobbyWallsOff, ARRAY_SIZE(s_m1s00LobbyWallsOff),
       s_m1s00LobbyCuts, ARRAY_SIZE(s_m1s00LobbyCuts),
       s_m1s00LobbyHides, ARRAY_SIZE(s_m1s00LobbyHides) },
-    { -1, -2, OWQ8(159.7f), OWQ8(0.6f), OWQ8(92.1f),
+    /* Door-exact would be (+159.7, +92.1); +0.05 / +0.2 keeps the porch's
+     * side walls off the alcove's planes and the 1.2u-thick facade out of the
+     * hall (it straddled the hall's zero-thickness wall by 0.17). */
+    { -1, -2, OWQ8(159.75f), OWQ8(0.6f), OWQ8(92.3f),
       s_m1s00YardScope, ARRAY_SIZE(s_m1s00YardScope),
       s_m1s00YardWallsOff, ARRAY_SIZE(s_m1s00YardWallsOff),
       NULL, 0,
       s_m1s00YardHides, ARRAY_SIZE(s_m1s00YardHides) },
+    /* P4 (yard north door, merged 140.05 / 39.8) - P6 (133.5 / 188.3) would be
+     * (+6.55, -148.5); z is -148.24 for the facade, see above. */
+    { 3, 4, OWQ8(6.55f), 0, OWQ8(-148.24f),
+      s_m1s00CorrScope, ARRAY_SIZE(s_m1s00CorrScope),
+      s_m1s00CorrWallsOff, ARRAY_SIZE(s_m1s00CorrWallsOff),
+      NULL, 0,
+      NULL, 0 },
 };
 /* MAP_EVENTS 39/40 = LobbyArrows (POI 38 <-> 33); 42/43 = CourtyardBotArrows
- * (POI 5 <-> 3). */
-static const u8 s_m1s00Events[] = { 39, 40, 42, 43 };
+ * (POI 5 <-> 3); 66/67 = CourtyardTopArrows (POI 6 <-> 4). */
+static const u8 s_m1s00Events[] = { 39, 40, 42, 43, 66, 67 };
 
 /* Hall chunk door models. NU2_FAR is the 3D lobby door (both faces), SC2FT5
  * meshes 2/6 its flat face and window panes, meshes 1/3 the courtyard door;
@@ -203,18 +248,35 @@ static const s_OwLeafRule s_m1s00DoorYardRules[] = {
     { "SC2FT5",    3, { OWQ8(138.0f), OWQ8(142.0f), OWQ8(-2.6f), OWQ8(0.1f), OWQ8(23.0f), OWQ8(23.5f) } },
     { "BARX11_H", -1, { OWQ8(138.0f), OWQ8(142.0f), OWQ8(-2.6f), OWQ8(0.1f), OWQ8(23.0f), OWQ8(23.5f) } },
 };
+/* North corridor chunk: the alcove wall face (SC2FT5 mesh 2) has a hole for
+ * the door; mesh 3 is the 3D leaf pair, BARX11_H the bars. */
+static const s_OwLeafRule s_m1s00DoorCorrRules[] = {
+    { "SC2FT5",    3, { OWQ8(132.2f), OWQ8(134.8f), OWQ8(-2.6f), OWQ8(0.1f), OWQ8(188.0f), OWQ8(188.6f) } },
+    { "BARX11_H", -1, { OWQ8(132.2f), OWQ8(134.8f), OWQ8(-2.6f), OWQ8(0.1f), OWQ8(188.0f), OWQ8(188.6f) } },
+};
 static const s_OwDoor s_m1s00Doors[] = {
     { 3, 0, OWQ8(18.41f), OWQ8(138.4f), OWQ8(141.6f), OWQ8(140.0f), OWQ8(1.6f),
       s_m1s00DoorLobbyRules, ARRAY_SIZE(s_m1s00DoorLobbyRules) },
     { 3, 0, OWQ8(23.2f),  OWQ8(138.4f), OWQ8(141.6f), OWQ8(140.0f), OWQ8(1.6f),
       s_m1s00DoorYardRules, ARRAY_SIZE(s_m1s00DoorYardRules) },
+    { 3, 4, OWQ8(188.31f), OWQ8(132.28f), OWQ8(134.72f), OWQ8(133.5f), OWQ8(1.6f),
+      s_m1s00DoorCorrRules, ARRAY_SIZE(s_m1s00DoorCorrRules) },
+};
+/* Camera switch rects: the hall's path 9 stops at z 21.1 and the yard's path
+ * 49 covered the whole yard box, so after the move the yard's chase camera
+ * owned the hall's alcove. Give the alcove to the hall and clip the yard's
+ * rect to its door planes. */
+static const s_OwCamPatch s_m1s00CamPatches[] = {
+    { 9,  OW_KEEP, OW_KEEP, OW_KEEP, (s16)(23.2f * 16) },
+    { 49, OW_KEEP, OW_KEEP, (s16)(-68.9f * 16), (s16)(-52.5f * 16) },
 };
 
 static const s_OwCluster s_clusters[] = {
     { MapIdx_MAP1_S00,
       s_m1s00Islands, ARRAY_SIZE(s_m1s00Islands),
       s_m1s00Events, ARRAY_SIZE(s_m1s00Events),
-      s_m1s00Doors, ARRAY_SIZE(s_m1s00Doors) },
+      s_m1s00Doors, ARRAY_SIZE(s_m1s00Doors),
+      s_m1s00CamPatches, ARRAY_SIZE(s_m1s00CamPatches) },
 };
 
 /* ------------------------------------------------------------------------ */
@@ -493,6 +555,17 @@ static void Header_Relocate(s_MapOverlayHdr* hdr)
                 moved++;
             }
         }
+    }
+
+    for (i = 0; i < s_cluster->camPatchCount; i++)
+    {
+        const s_OwCamPatch* cp = &s_cluster->camPatches[i];
+        VC_ROAD_DATA*       rd = &hdr->cameraPaths[cp->path];
+
+        if (cp->minX != OW_KEEP) rd->lim_sw.min_hx = cp->minX;
+        if (cp->maxX != OW_KEEP) rd->lim_sw.max_hx = cp->maxX;
+        if (cp->minZ != OW_KEEP) rd->lim_sw.min_hz = cp->minZ;
+        if (cp->maxZ != OW_KEEP) rd->lim_sw.max_hz = cp->maxZ;
     }
 
     /* Camera paths: both rects follow the island the switch rect's centre is in. */
@@ -1217,7 +1290,8 @@ static void Leaf_Draw(s_OwDoorState* st, s_OwLeaf* leaf, GsOT* ot, s32 drawArg)
         s_OwLeafGroup* group = &leaf->groups[g];
         s_ModelHeader  model;
         s_MeshHeader   mesh;
-        s_Primitive    prims[OW_LEAF_PRIMS];
+        s_Primitive    prims[OW_LEAF_PRIMS * 2];
+        int            n = 0;
         s_ModelInfo    modelInfo;
         GsCOORDINATE2  coord;
         MATRIX         worldMat, viewMat;
@@ -1229,12 +1303,34 @@ static void Leaf_Draw(s_OwDoorState* st, s_OwLeaf* leaf, GsOT* ot, s32 drawArg)
         }
         for (p = 0; p < group->primCount; p++)
         {
-            prims[p] = *group->prims[p].src;
-            memcpy(prims[p].field_C, group->prims[p].vi, 4);
+            s_Primitive* fr = &prims[n++];
+
+            *fr = *group->prims[p].src;
+            memcpy(fr->field_C, group->prims[p].vi, 4);
+
+            /* The door models are single-faced where the neighbour's copy used
+             * to face the other way, so an open leaf was see-through from one
+             * side. Emit a mirrored twin: swap vertices 0<->1 and 2<->3 with
+             * their UVs and lighting slots, which reverses the winding. Glass
+             * is left single (an additive twin would double it). */
+            if (!(fr->field_6.flags & 0x8000))
+            {
+                s_Primitive* bk = &prims[n++];
+                u16          t16;
+                u8           t8;
+
+                *bk = *fr;
+                t16 = bk->field_0; bk->field_0 = bk->field_4; bk->field_4 = t16;
+                t16 = bk->field_8; bk->field_8 = bk->field_A; bk->field_A = t16;
+                t8 = bk->field_C[0]; bk->field_C[0] = bk->field_C[1]; bk->field_C[1] = t8;
+                t8 = bk->field_C[2]; bk->field_C[2] = bk->field_C[3]; bk->field_C[3] = t8;
+                t8 = bk->field_10[0]; bk->field_10[0] = bk->field_10[1]; bk->field_10[1] = t8;
+                t8 = bk->field_10[2]; bk->field_10[2] = bk->field_10[3]; bk->field_10[3] = t8;
+            }
         }
         mesh                = *group->mesh;
         mesh.primitives     = prims;
-        mesh.primitiveCount = (u8)group->primCount;
+        mesh.primitiveCount = (u8)n;
         model               = *group->model;
         model.meshCount     = 1;
         model.meshHdrs      = &mesh;
@@ -1264,6 +1360,59 @@ void Pc_Openworld_DoorsDraw(GsOT* ot, s32 drawArg)
         Door_Update(&s_doors[d]);
         Leaf_Draw(&s_doors[d], &s_doors[d].leaves[0], ot, drawArg);
         Leaf_Draw(&s_doors[d], &s_doors[d].leaves[1], ot, drawArg);
+    }
+}
+
+/* A door transition also carries the destination room's weather (the arrival
+ * point's field_4_5: 0 keep, 1 none, 2 snow) and sets the door's paper-map
+ * mark. With the doorway walked through, do the same when the room index
+ * crosses a suppressed door: the door whose trigger point is in the room we
+ * left and whose arrival point is in the room we entered. */
+void Pc_Openworld_OnRoomChanged(s32 oldRoom, s32 newRoom)
+{
+    int k;
+
+    if (!Pc_Openworld_Active() || g_MapOverlayHdr.mapRoomIdxGet == NULL)
+    {
+        return;
+    }
+    for (k = 0; k < s_cluster->eventCount; k++)
+    {
+        const s_EventData*  ev = &g_MapOverlayHdr.mapEvents[s_cluster->events[k]];
+        const s_MapPoint2d* from;
+        const s_MapPoint2d* to;
+
+        if (ev->sysState != SysState_LoadRoom)
+        {
+            continue;
+        }
+        from = &g_MapOverlayHdr.mapPoints[ev->pointOfInterestIdx];
+        to   = &g_MapOverlayHdr.mapPoints[ev->eventParam];
+        if (g_MapOverlayHdr.mapRoomIdxGet(from->positionX, from->positionZ) != oldRoom ||
+            g_MapOverlayHdr.mapRoomIdxGet(to->positionX, to->positionZ) != newRoom)
+        {
+            continue;
+        }
+
+        if (ev->disabledEventFlag != EventFlag_None)
+        {
+            Savegame_EventFlagSetAlt(ev->disabledEventFlag);
+        }
+        if (to->field_4_5 != 0)
+        {
+            g_SysWork.field_2349 = to->field_4_5 - 1;
+            if (g_MapOverlayHdr.enviromentSet != NULL)
+            {
+                g_MapOverlayHdr.enviromentSet(g_SysWork.field_2349, 127);
+            }
+            if (g_MapOverlayHdr.particlesUpdate != NULL)
+            {
+                g_MapOverlayHdr.particlesUpdate(0, g_SavegamePtr->mapIdx, 0);
+            }
+        }
+        SH_LOG("[OPENWORLD] room %d -> %d through door event %d: weather %d",
+               (int)oldRoom, (int)newRoom, (int)s_cluster->events[k], (int)g_SysWork.field_2349);
+        return;
     }
 }
 
