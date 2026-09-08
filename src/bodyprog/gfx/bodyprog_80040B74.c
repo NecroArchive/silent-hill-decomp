@@ -2922,6 +2922,9 @@ void Ipd_ChunkCheckDraw(GsOT* ot, s32 arg1) // 0x80043A24
     /* TEMP [WHOLEMAP] probe (remove when the whole-town report closes): with
      * the mode active, confirm every chunk actually submits — separates a
      * residual chunk gate from the GTE far-projection limit. */
+    /* Merged-doorway leaves ride on the same OT as the chunks they came from. */
+    Pc_Openworld_DoorsDraw(ot, arg1);
+
     if (g_Map.isExterior && g_PcConfig.wholeMapExteriors)
     {
         static u32 s_wmLogMs = 0;

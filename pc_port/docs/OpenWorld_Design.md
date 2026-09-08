@@ -1,7 +1,9 @@
 # Open World Experiment (openworld branch)
 
-Status: FIRST CLUSTER BUILT, AWAITING IN-GAME TEST (2026-09-08).
-Cluster: Midwich Elementary 1F, central hall (SC0300) + lobby (SC0200), map1_s00.
+Status: hall + lobby TESTED GOOD by the user (2026-09-08). Courtyard island and
+swinging door leaves BUILT, AWAITING IN-GAME TEST.
+Cluster: Midwich Elementary 1F, map1_s00: central hall (SC0300, anchor), lobby
+(SC0200, +40 / -4.8), courtyard (SCFFFE, +159.7 / +92.1, dropped 0.6).
 
 ## What the retail data looks like
 
@@ -88,6 +90,42 @@ what makes walls solid. Consequences:
   `modelHdr`, which `Ipd_ChunkDraw` already skips.
 - **The LoadRoom pair** (MAP_EVENTS 39/40) is skipped in `Event_Update`.
 
+## Vertical offsets
+
+Each island's floor is its own datum. The courtyard's porch floor is 0.6u above
+its datum (surface 37, h -0.6) while the hall floor is at 0, so the yard drops
+by 0.6. The collision anchor has no Y, so `Chunk_ShiftY` patches instance
+translations, billboards, surface base heights, split-vertex heights and
+obstacle offsets in place after the reformat; camera Y limits shift with the
+header data.
+
+## Swinging doors
+
+Doors are real 3D leaf models in the hall chunk (`NU2_FAR` + `SC2FT5` meshes
+2/6 for the lobby door, `SC2FT5` meshes 1/3 for the courtyard door, `BARX11_H`
+handle bars), split evenly into a left and a right leaf with no full-width
+quad, so each leaf can rotate about its own jamb. The neighbour's copy of the
+door (`NU2_BACK` mesh 1 + bars in the lobby, the south `GATE_HID` in the yard)
+is hidden; the hall's door has both faces and serves both rooms.
+
+Capture (`Doors_CaptureChunk`, at chunk reformat): whole-instance rules hide
+the instance and take all its prims; mesh rules degenerate the prims in place
+(all four vertex indices equal, dropped by NCLIP) so the material pass keeps
+patching their pages, and remember the original indices. Prims go to the leaf
+whose side of `centerX` their centre falls on.
+
+Draw (`Pc_Openworld_DoorsDraw`, end of `Ipd_ChunkCheckDraw`): each leaf group
+copies its live prims, restores the vertex indices into a temp mesh sharing the
+source vertex/normal/lighting arrays, composes swing x instance transform
+(`Leaf_Compose`: p' = R(p - H) + H about the hinge, PSX RotMatrixY layout) and
+submits through `func_80057090` like `Ipd_ChunkDraw` does.
+
+Swing (`Door_Update`): the player within `depth` (1.6u) of the plane and the
+door's X span pushes the door open (95 deg) away from the side they came from;
+the side is latched until they leave the zone, then the door closes. First-
+order approach, 10/s opening, 4/s closing, on `g_DeltaTime`. Leaves carry no
+collision; the doorway lines are already open.
+
 ## Known gaps / next steps
 
 - Camera rays (`Ray_TraceRun`) are not scoped; the camera may still see the
@@ -97,7 +135,12 @@ what makes walls solid. Consequences:
 - The `LobbyArrows` map mark never gets set (its door never fires).
 - Saves made inside a moved room with the mode on load in the void with it off.
 - Door frame: the two wall planes are ~0.2u apart with no jamb geometry; a
-  thin gap is visible at the sides of the opening.
+  thin gap may be visible at the sides of the opening.
+- Only the player pushes doors; NPCs walk through closed leaves.
+- Swing direction sign was derived, not yet seen: if a leaf swings into the
+  wall, flip `dirSign` in `Doors_Reset`.
+- The courtyard's north door (POI 4 -> SC0304, point 6) is still a normal
+  teleport; merging the north corridor is the next island.
 - Extending: each new room = one `s_OwIsland` (offset from its door pair's map
   points, scope rects from its inner wall outline, the door lines from the
   collision dump, cut boxes/hides from the model list). `scratchpad/sc_dump.py`

@@ -56,6 +56,10 @@ int  Pc_Openworld_WallDisabled(const s_IpdCollisionData* collData, s32 wallIdx);
 /* Map events (door teleports between merged rooms) that must not fire. */
 int  Pc_Openworld_EventSuppressed(s32 eventIdx);
 
+/* Swinging door leaves: advance the swing and submit the leaves. Called once
+ * per frame after the world chunks (Ipd_ChunkCheckDraw). */
+void Pc_Openworld_DoorsDraw(GsOT* ot, s32 drawArg);
+
 /* ORIGINAL -> MERGED for a point authored in original space (arrival points
  * copied from another map's table, hard-coded world-object poses). */
 void Pc_Openworld_RelocateOriginal(q19_12* x, q19_12* z);
