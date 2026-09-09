@@ -1,9 +1,9 @@
 # Open World Experiment (openworld branch)
 
-Status: hall + lobby + courtyard + swinging doors TESTED GOOD by the user
-(2026-09-08, "works way better than I thought"). Second pass BUILT, AWAITING
-TEST: mirrored leaves, courtyard nudge, backdrop cut fix, camera rects, weather
-on room change, north corridor island.
+Status: hall + lobby + courtyard + swinging doors TESTED GOOD (2026-09-08).
+Second pass tested: camera, black patches and bleed fixed. Third pass BUILT,
+AWAITING TEST: glass mirrored too, north-corridor weather, visible map pickup,
+porch steps pulled back to the doors.
 Cluster: Midwich Elementary 1F, map1_s00: central hall (SC0300, anchor), lobby
 (SC0200, +40 / -4.8), courtyard (SCFFFE, +159.75 / +92.3, dropped 0.6), north
 corridor (SC0304, +6.55 / -148.24).
@@ -158,6 +158,27 @@ collision; the doorway lines are already open.
   hinges land on the porch notch (138.83 / 141.27 vs 138.85 / 141.25) and a
   0.27 slit shows at the doorway sides.
 
+## Third-pass findings
+
+- **Mirroring only opaque prims was not enough**: the door bodies are mostly
+  glass panes (36 of NU2_FAR's 50 prims), so the back still read as empty.
+  Every prim gets its twin now; only one winding of a pair passes the backface
+  test from any viewpoint, so additive glass does not double.
+- **Door points on a shared plane mis-file by island order.** The corridor's
+  arrival point sits on the door plane inside the yard's notch scope, so a live
+  `mapRoomIdxGet` on it answered the yard and the weather never switched.
+  `Header_Relocate` now records each door point's room from its ORIGINAL
+  position (`s_pointRoom`) and `Pc_Openworld_OnRoomChanged` uses that.
+- **World objects resolve their model by the PLAYER's cell.** `func_8004287C`
+  searches the chunk of the position it is given; vanilla passes the player
+  (objects were always in the player's room). A moved island's object must be
+  looked up by its own original position, or it never resolves (the lobby's
+  `MAP_HIDE` school-map pickup was invisible).
+- **Nudges cost door-to-step distance.** Per-instance `nudges` slide the two
+  `ST_HIDE` step models back toward their doors (-0.2 south, +0.27 north) with
+  a 0.02 drop so the porch lip draws over the overlap; the slope collision
+  stays put.
+
 ## Known gaps / next steps
 
 - Camera rays (`Ray_TraceRun`) are not scoped; the camera may still see the
@@ -168,6 +189,11 @@ collision; the doorway lines are already open.
 - Door frame: the two wall planes are ~0.2u apart with no jamb geometry; a
   thin gap may be visible at the sides of the opening.
 - Only the player pushes doors; NPCs walk through closed leaves.
+- Monsters do not climb the porch steps (either side). Not collision-scope:
+  NPCs use the same `Ipd_CollisionDataGet` / wall pass as Harry and the wall
+  rule is the shared `WALL_HEIGHT` 0.5 in `Collision_WallResponse`. Likely
+  an NPC-side look-ahead height check treating the 0.67/u slope as a wall;
+  not located yet.
 - Swing direction confirmed in the first test.
 - North corridor: 0.27 slit at the doorway sides (see above); its east/west
   doors (DOOR9_HI at x 123.9 / 143.2) are still teleports.

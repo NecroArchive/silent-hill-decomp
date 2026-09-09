@@ -552,10 +552,15 @@ void WorldGfx_ObjectAdd(s_WorldObjectModel* model, const VECTOR3* pos, const SVE
     /* Map code places world objects with hard-coded original coordinates; a
      * merged island's objects must follow the island. */
     VECTOR3        owPos;
+    VECTOR3        owLookup = g_SysWork.playerWork.player.position;
 
     if (Pc_Openworld_Active())
     {
-        owPos = *pos;
+        /* The model lives in the LM of the chunk that owns the object, found
+         * by cell; a moved island's object must be looked up by its original
+         * position, not by the cell the player stands in. */
+        owLookup = *pos;
+        owPos    = *pos;
         Pc_Openworld_RelocateOriginal(&owPos.vx, &owPos.vz);
         pos = &owPos;
     }
@@ -568,7 +573,11 @@ void WorldGfx_ObjectAdd(s_WorldObjectModel* model, const VECTOR3* pos, const SVE
         {
             func_8003BED0();
 
+            #ifdef SH_PC_PORT
+            lmIdx = func_8004287C(model, &model->metadata, owLookup.vx, owLookup.vz);
+#else
             lmIdx = func_8004287C(model, &model->metadata, g_SysWork.playerWork.player.position.vx, g_SysWork.playerWork.player.position.vz);
+#endif
             if (lmIdx == 0)
             {
                 if (!Lm_ModelFind(model, &g_WorldGfxWork.itemLmHdr, &model->metadata))

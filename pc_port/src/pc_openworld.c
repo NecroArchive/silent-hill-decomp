@@ -60,18 +60,29 @@ typedef struct
     s_OwBox     box;
 } s_OwCut;
 
+/* Per-instance translation tweak: name + translation range (ORIGINAL q8),
+ * delta in q8. Visual only; the collision block does not move with it. */
 typedef struct
 {
-    s16             cellX, cellZ;
-    s32             offX, offY, offZ; /* q8; merged = original + off */
-    const s_OwRect* scope;            /* walkable interior, ORIGINAL coords */
-    int             scopeCount;
-    const u8*       wallsOff;         /* collision split lines opened (doors) */
-    int             wallsOffCount;
-    const s_OwCut*  cuts;
-    int             cutCount;
-    const s_OwHide* hides;
-    int             hideCount;
+    const char* name;
+    s32         minX, maxX, minZ, maxZ;
+    s32         dx, dy, dz;
+} s_OwNudge;
+
+typedef struct
+{
+    s16              cellX, cellZ;
+    s32              offX, offY, offZ; /* q8; merged = original + off */
+    const s_OwRect*  scope;            /* walkable interior, ORIGINAL coords */
+    int              scopeCount;
+    const u8*        wallsOff;         /* collision split lines opened (doors) */
+    int              wallsOffCount;
+    const s_OwCut*   cuts;
+    int              cutCount;
+    const s_OwHide*  hides;
+    int              hideCount;
+    const s_OwNudge* nudges;
+    int              nudgeCount;
 } s_OwIsland;
 
 /* Swinging door leaf source: `mesh` >= 0 takes that mesh's prims inside `box`
@@ -190,6 +201,15 @@ static const u8 s_m1s00YardWallsOff[] = { 12, 13, 146, 27, 153 };
 static const s_OwHide s_m1s00YardHides[] = {
     { "GATE_HID", -OW_INF, OW_INF, -OW_INF, OW_INF }, /* both gates; the rooms' own doors serve */
 };
+/* The yard's nudge (+0.2) and the corridor's flush placement (+0.27) each
+ * pull the porch steps away from the doors. Slide the step models back so the
+ * door-to-step distance is the retail 0.4 again; the tiny drop keeps the
+ * step's top under the porch lip where the two now overlap. The step's slope
+ * collision stays put (0.2..0.27 behind the visual). */
+static const s_OwNudge s_m1s00YardNudges[] = {
+    { "ST_HIDE", -OW_INF, OW_INF, OWQ8(-69.0f), OWQ8(-67.5f), 0, OWQ8(0.02f), OWQ8(-0.2f) },  /* south step */
+    { "ST_HIDE", -OW_INF, OW_INF, OWQ8(-54.0f), OWQ8(-52.5f), 0, OWQ8(0.02f), OWQ8(0.27f) },  /* north step */
+};
 
 /* North corridor (SC0304, room 16): its alcove (z 188.31..189.84) is the yard's
  * north porch. The yard's door line sits at merged 39.8 but the porch is 0.27
@@ -208,12 +228,14 @@ static const s_OwIsland s_m1s00Islands[] = {
       s_m1s00HallScope, ARRAY_SIZE(s_m1s00HallScope),
       s_m1s00HallWallsOff, ARRAY_SIZE(s_m1s00HallWallsOff),
       s_m1s00HallCuts, ARRAY_SIZE(s_m1s00HallCuts),
+      NULL, 0,
       NULL, 0 },
     { 2, 0, OWQ8(40.0f), 0, OWQ8(-4.8f),
       s_m1s00LobbyScope, ARRAY_SIZE(s_m1s00LobbyScope),
       s_m1s00LobbyWallsOff, ARRAY_SIZE(s_m1s00LobbyWallsOff),
       s_m1s00LobbyCuts, ARRAY_SIZE(s_m1s00LobbyCuts),
-      s_m1s00LobbyHides, ARRAY_SIZE(s_m1s00LobbyHides) },
+      s_m1s00LobbyHides, ARRAY_SIZE(s_m1s00LobbyHides),
+      NULL, 0 },
     /* Door-exact would be (+159.7, +92.1); +0.05 / +0.2 keeps the porch's
      * side walls off the alcove's planes and the 1.2u-thick facade out of the
      * hall (it straddled the hall's zero-thickness wall by 0.17). */
@@ -221,12 +243,14 @@ static const s_OwIsland s_m1s00Islands[] = {
       s_m1s00YardScope, ARRAY_SIZE(s_m1s00YardScope),
       s_m1s00YardWallsOff, ARRAY_SIZE(s_m1s00YardWallsOff),
       NULL, 0,
-      s_m1s00YardHides, ARRAY_SIZE(s_m1s00YardHides) },
+      s_m1s00YardHides, ARRAY_SIZE(s_m1s00YardHides),
+      s_m1s00YardNudges, ARRAY_SIZE(s_m1s00YardNudges) },
     /* P4 (yard north door, merged 140.05 / 39.8) - P6 (133.5 / 188.3) would be
      * (+6.55, -148.5); z is -148.24 for the facade, see above. */
     { 3, 4, OWQ8(6.55f), 0, OWQ8(-148.24f),
       s_m1s00CorrScope, ARRAY_SIZE(s_m1s00CorrScope),
       s_m1s00CorrWallsOff, ARRAY_SIZE(s_m1s00CorrWallsOff),
+      NULL, 0,
       NULL, 0,
       NULL, 0 },
 };
@@ -283,6 +307,10 @@ static const s_OwCluster s_clusters[] = {
 
 static const s_OwCluster*   s_cluster = NULL;
 static s_IpdCollisionData*  s_islandColl[OW_MAX_ISLANDS];
+/* Room of each door-related map point, taken from its ORIGINAL position at
+ * load. Live lookups on the moved points resolve by island order and mis-file
+ * a point that sits on a door plane shared by two islands. */
+static u8                   s_pointRoom[256];
 static u8 (*s_origRoomIdxGet)(q19_12 posX, q19_12 posZ) = NULL;
 
 static struct
@@ -520,6 +548,7 @@ static void Header_Relocate(s_MapOverlayHdr* hdr)
     s32                moved = 0;
 
     memset(pointDone, 0, sizeof(pointDone));
+    memset(s_pointRoom, 0xFF, sizeof(s_pointRoom));
 
     /* Map points, only those this map uses in its own space: POIs of every
      * trigger and LoadRoom arrivals. LoadOverlay arrivals (eventParam) are in
@@ -548,6 +577,10 @@ static void Header_Relocate(s_MapOverlayHdr* hdr)
                 continue;
             }
             pointDone[idxs[k]] = 1;
+            if (hdr->mapRoomIdxGet != NULL)
+            {
+                s_pointRoom[idxs[k]] = hdr->mapRoomIdxGet(pt->positionX, pt->positionZ);
+            }
             island = Island_ContainingOriginal(Q12_TO_Q8(pt->positionX), Q12_TO_Q8(pt->positionZ));
             if (island != NULL && (island->offX | island->offZ) != 0)
             {
@@ -1179,6 +1212,36 @@ void Pc_Openworld_OnChunkReformatted(s_IpdHeader* ipdHdr)
     /* Door leaves are captured in original coordinates, then the vertical
      * move lands on the instance translations they copied. */
     Doors_CaptureChunk(ipdHdr, island);
+
+    for (b = 0; b < ipdHdr->modelBufferCount; b++)
+    {
+        s_IpdModelBuffer*   buf = &ipdHdr->modelBuffers[b];
+        s_IpdModelInstance* inst;
+
+        for (inst = buf->modelInstances; inst < &buf->modelInstances[buf->modelInstanceCount]; inst++)
+        {
+            s32 tx, tz;
+
+            if (inst->modelHdr == NULL)
+            {
+                continue;
+            }
+            tx = inst->mat.t[0] + cellBoundX;
+            tz = inst->mat.t[2] + cellBoundZ;
+            for (k = 0; k < island->nudgeCount; k++)
+            {
+                const s_OwNudge* nd = &island->nudges[k];
+
+                if (tx >= nd->minX && tx <= nd->maxX && tz >= nd->minZ && tz <= nd->maxZ &&
+                    Name_Matches(nd->name, &inst->modelHdr->name))
+                {
+                    inst->mat.t[0] += nd->dx;
+                    inst->mat.t[1] += nd->dy;
+                    inst->mat.t[2] += nd->dz;
+                }
+            }
+        }
+    }
     if (island->offY != 0)
     {
         int d, l, g;
@@ -1312,8 +1375,9 @@ static void Leaf_Draw(s_OwDoorState* st, s_OwLeaf* leaf, GsOT* ot, s32 drawArg)
              * to face the other way, so an open leaf was see-through from one
              * side. Emit a mirrored twin: swap vertices 0<->1 and 2<->3 with
              * their UVs and lighting slots, which reverses the winding. Glass
-             * is left single (an additive twin would double it). */
-            if (!(fr->field_6.flags & 0x8000))
+             * too: the bodies are mostly panes, and only one winding of a pair
+             * survives the backface test from any viewpoint, so nothing
+             * doubles. */
             {
                 s_Primitive* bk = &prims[n++];
                 u16          t16;
@@ -1388,8 +1452,8 @@ void Pc_Openworld_OnRoomChanged(s32 oldRoom, s32 newRoom)
         }
         from = &g_MapOverlayHdr.mapPoints[ev->pointOfInterestIdx];
         to   = &g_MapOverlayHdr.mapPoints[ev->eventParam];
-        if (g_MapOverlayHdr.mapRoomIdxGet(from->positionX, from->positionZ) != oldRoom ||
-            g_MapOverlayHdr.mapRoomIdxGet(to->positionX, to->positionZ) != newRoom)
+        (void)from;
+        if (s_pointRoom[ev->pointOfInterestIdx] != oldRoom || s_pointRoom[ev->eventParam] != newRoom)
         {
             continue;
         }
