@@ -9,6 +9,8 @@ import android.widget.LinearLayout;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 
 import org.libsdl.app.SDLActivity;
 
@@ -17,6 +19,8 @@ import java.io.File;
 public class SilentHillActivity extends SDLActivity {
 
     private static final String TAG = "SilentHill";
+
+    private InputDiag inputDiag;
 
     @Override
     protected String[] getLibraries() {
@@ -38,7 +42,42 @@ public class SilentHillActivity extends SDLActivity {
         publishDataRoot();
         unpackBundledAssets();
         publishDiscDropDir();
+        startInputDiag();
         super.onCreate(savedInstanceState);
+        if (inputDiag != null) {
+            inputDiag.attach(mLayout);
+        }
+    }
+
+    /* Recorded before SDL handles them: past this point keys from a device SDL
+     * does not class as a joystick have lost which device they came from. */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (inputDiag != null) {
+            inputDiag.onKey(event);
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (inputDiag != null) {
+            inputDiag.onMotion(event);
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    private void startInputDiag() {
+        inputDiag = InputDiag.start(this, StorageLocations.resolve(this));
+        if (inputDiag == null) {
+            return;
+        }
+        try {
+            /* pc_input_diag.c records SDL's side of the same events. */
+            Os.setenv("SH_INPUT_DIAG", "1", true);
+        } catch (ErrnoException e) {
+            Log.w(TAG, "setenv SH_INPUT_DIAG failed: " + e.getMessage());
+        }
     }
 
     /**

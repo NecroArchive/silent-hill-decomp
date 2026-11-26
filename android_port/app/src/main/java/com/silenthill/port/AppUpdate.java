@@ -41,7 +41,9 @@ final class AppUpdate {
 
     private static final String RELEASE_API =
         "https://api.github.com/repos/SlickAmogus/silent-hill-decomp/releases/tags/realtime";
-    private static final String ASSET = "SilentHill-android.apk";
+    /* The arcade build is its own package, so the phone APK could never
+     * install over it; it only ever looks for an arcade asset. */
+    private static final String ASSET = "SilentHill-arcade1up.apk";
     private static final Pattern LABEL = Pattern.compile("\\(build ([0-9a-f]+), (\\d+)\\)");
 
     static final String CONFIG_KEY = "check_updates";
@@ -70,7 +72,7 @@ final class AppUpdate {
         writeKey(new File(root, "config.cfg"), CONFIG_KEY, "0");
     }
 
-    private static String readKey(File cfg, String key) {
+    static String readKey(File cfg, String key) {
         if (!cfg.isFile()) return null;
         try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(cfg), "UTF-8"))) {
             String line;

@@ -25,7 +25,9 @@ android {
     ndkVersion '27.3.13750724'
 
     defaultConfig {
-        applicationId 'com.silenthill.port'
+        // Its own package: installs beside the phone build, keeps its own data
+        // folder, and the phone build's updates can never replace it.
+        applicationId 'com.silenthill.arcade1up'
         minSdk 21
         targetSdk 34
         versionCode 1

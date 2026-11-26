@@ -1763,6 +1763,13 @@ int main(int argc, char* argv[])
 
     SH_LOG("PsyCross initialized. Window: %dx%d", windowWidth, windowHeight);
 
+#if defined(__ANDROID__)
+    {
+        extern void Pc_InputDiag_Init(void);
+        Pc_InputDiag_Init();
+    }
+#endif
+
 #if defined(__ANDROID__) || defined(SH_IOS)
     /* On desktop the config IS the window size, so the five per-poly visibility
      * bounds that divide by g_PcConfig.windowWidth/Height agree with what is on
