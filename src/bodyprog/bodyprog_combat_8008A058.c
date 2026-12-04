@@ -20,6 +20,12 @@
 #include "main/fsqueue.h"
 #ifdef SH_PC_PORT
 #include <math.h>
+
+/* An attract demo replays input recorded on the PSX, stepped at the recorded
+ * frame times. The port's combat changes below exist for PC frame rates and
+ * free aim; in a demo each one changes who lands a hit when, and the fight
+ * plays out differently from the recording (Harry losing fights the PSX wins). */
+#define PC_DEMO_ACTIVE() ((g_SysWork.sysFlags & SysFlag_DemoActive) != 0)
 #endif
 
 s16 D_800AFD1C[] = // Used by `func_8008A3E0`.
@@ -145,7 +151,7 @@ s32 func_8008A0E4(s32 arg0, s32 weaponAttack, s_SubCharacter* chara, VECTOR3* po
      * FadeInStart/FadeInSteps only during that post-load reveal -- never in normal
      * gameplay (which rests at None) and never for a text box -- so this suppresses
      * exactly the transition window and nothing else. */
-    if ((g_Screen_FadeStatus & 0x7) >= ScreenFadeState_FadeInStart)
+    if (!PC_DEMO_ACTIVE() && (g_Screen_FadeStatus & 0x7) >= ScreenFadeState_FadeInStart)
     {
         return NO_VALUE;
     }
@@ -211,6 +217,7 @@ s32 func_8008A0E4(s32 arg0, s32 weaponAttack, s_SubCharacter* chara, VECTOR3* po
      * existing padding, so nothing grows. Within a swing the status holds and
      * time only advances, so this cannot fire mid-swing -- the player's melee,
      * which the existing path already handles correctly, is untouched. */
+    if (!PC_DEMO_ACTIVE())
     {
         u8 animSt = (u8)modelAnim->status;
         u8 animTm = (u8)FP_FROM(modelAnim->time, Q12_SHIFT);
@@ -787,7 +794,7 @@ s32 func_8008A3E0(s_SubCharacter* chara) // 0x8008A3E0
                      * body shot lands + blood spawns where aimed. Scoped tightly
                      * to this one trace so enemy attacks / LOS keep the original
                      * tight hitbox. */
-                    { extern s32 g_PcBulletHitActive; g_PcBulletHitActive = (chara == &g_SysWork.playerWork.player); }
+                    { extern s32 g_PcBulletHitActive; g_PcBulletHitActive = (chara == &g_SysWork.playerWork.player) && !PC_DEMO_ACTIVE(); }
 #endif
                     temp = Ray_CharaTraceQuery(&D_800C4728, &chara->field_44.field_18, &chara->field_44.field_48[0], chara);
 #ifdef SH_PC_PORT
@@ -882,7 +889,14 @@ s32 func_8008A3E0(s_SubCharacter* chara) // 0x8008A3E0
                  * skip the multiply entirely, which is why only the nurse's
                  * knife read as doing nothing while everything else hurt.
                  * The grab drain is a separate path and was never affected. */
-                sp5C = (var_s0_2 < sp2C) ? (sp2C - var_s0_2) / (var_a0 * 4) : 0;
+                if (PC_DEMO_ACTIVE())
+                {
+                    sp5C = (i < sp28) ? (sp28 - i) / (var_a0 * 4) : 0;
+                }
+                else
+                {
+                    sp5C = (var_s0_2 < sp2C) ? (sp2C - var_s0_2) / (var_a0 * 4) : 0;
+                }
 #else
                 if (i < sp28)
                 {
@@ -1719,7 +1733,7 @@ s32 func_8008B714(s_SubCharacter* attacker, s_SubCharacter* target, VECTOR3* arg
             weaponAttack == WEAPON_ATTACK(EquippedWeaponId_HuntingRifle, AttackInputType_Tap) ||
             weaponAttack == WEAPON_ATTACK(EquippedWeaponId_Shotgun,      AttackInputType_Tap) ||
             weaponAttack == WEAPON_ATTACK(EquippedWeaponId_HyperBlaster, AttackInputType_Tap);
-        if ((sp14 & sp10) && !_continuous && !_rangedGun)
+        if ((sp14 & sp10) && !_continuous && !_rangedGun && !PC_DEMO_ACTIVE())
         {
             damageAmount = Q12(0.0f);
             var_s7       = 0;

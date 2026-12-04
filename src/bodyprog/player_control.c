@@ -329,6 +329,14 @@ static s32 Pc_StickMoveDeflection(void)
     s32 sy  = g_Controller0->sticks_20.sticks_0.leftY;
     s32 mag = SquareRoot0((sx * sx) + (sy * sy));
 
+    /* A demo's recorded stick is never quite centred sideways, and PSX reads
+     * the forward axis alone: the full magnitude latched another run speed and
+     * Harry drifted off the recorded path a few units a step. */
+    if (g_SysWork.sysFlags & SysFlag_DemoActive)
+    {
+        return ABS(sy);
+    }
+
     if (s_pcShimMoving)
     {
         /* Below the deadzone the move came from keys or the d-pad. */
@@ -5410,8 +5418,13 @@ void Player_UpperBodyUpdate(s_SubCharacter* player, s_PlayerExtra* extra) // 0x8
  * field_6, and at uncapped framerate the anim steps over that single frame, so
  * the transition never fires — Harry gets stuck (notably in AimTargetLockSwitch
  * after an auto-aim target change, unable to fire until an inventory reset).
- * Treat "reached or passed field_6" as the trigger so framerate drops out. */
-#define SH_AIM_KF_REACHED(kf) (extra->model.anim.keyframeIdx >= (kf))
+ * Treat "reached or passed field_6" as the trigger so framerate drops out.
+ * An attract demo steps at the recorded PSX frame times, where the exact test
+ * is safe, and needs it: "passed" ended the raise a frame early, before the
+ * recorded fire press was in, and the shot the recording makes never came. */
+#define SH_AIM_KF_REACHED(kf)                                                \
+    ((g_SysWork.sysFlags & SysFlag_DemoActive) ? (extra->model.anim.keyframeIdx == (kf)) \
+                                               : (extra->model.anim.keyframeIdx >= (kf)))
 #else
 #define SH_AIM_KF_REACHED(kf) (extra->model.anim.keyframeIdx == (kf))
 #endif
@@ -5423,7 +5436,9 @@ void Player_UpperBodyUpdate(s_SubCharacter* player, s_PlayerExtra* extra) // 0x8
  * because it entered AimWalk from the move state). The "only one facing"
  * symptom was the combat branch having a second keyframe to match. */
 #ifdef SH_PC_PORT
-#define SH_AIM_KF_REACHED_P(kf) (player->model.anim.keyframeIdx >= (kf))
+#define SH_AIM_KF_REACHED_P(kf)                                              \
+    ((g_SysWork.sysFlags & SysFlag_DemoActive) ? (player->model.anim.keyframeIdx == (kf)) \
+                                               : (player->model.anim.keyframeIdx >= (kf)))
 #else
 #define SH_AIM_KF_REACHED_P(kf) (player->model.anim.keyframeIdx == (kf))
 #endif
@@ -7596,8 +7611,11 @@ void Player_CombatStateUpdate(s_SubCharacter* player, s_PlayerExtra* extra) // 0
                     /* Retail fills the clip from the reserve the moment the gun is
                      * raised, with no animation: every aim is a free, silent
                      * reload, which makes the reload button and the dry-fire
-                     * reload meaningless. Kept only under auto_reload = 2. */
-                    if (g_SysWork.playerCombat.totalWeaponAmmo != 0 && g_PcConfig.autoReload == 2)
+                     * reload meaningless. Kept only under auto_reload = 2, and in
+                     * an attract demo, which was recorded against retail: the
+                     * gun it fires was loaded this way. */
+                    if (g_SysWork.playerCombat.totalWeaponAmmo != 0 &&
+                        (g_PcConfig.autoReload == 2 || (g_SysWork.sysFlags & SysFlag_DemoActive)))
 #else
                     if (g_SysWork.playerCombat.totalWeaponAmmo != 0)
 #endif
@@ -11431,23 +11449,8 @@ void func_8007D090(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINATE2* 
 
                 // Apply flex rotation to torso and arms.
                 func_80044F14(&coords[HarryBone_Torso], Q12_ANGLE(0.0f), g_Player_FlexRotationX >> 1, g_Player_FlexRotationY);
-#ifdef SH_PC_PORT
-                /* COMPOSE the upper-arm elevation onto the animated arm pose rather
-                 * than OVERWRITING it. Math_RotMatrixZ replaces the bone's whole
-                 * local rotation with a pure Z-rotation; on PSX the upper-arm's
-                 * animated local rotation is ~identity (the arm pose lives on the
-                 * shoulder/forearm) so overwrite == compose, but on our reformatted
-                 * anim data the upper arm CARRIES the pose, so overwriting reverts
-                 * it toward bind -> the arms snap out into a T-pose. func_80044F14
-                 * with rotZ builds the identical Z matrix (Math_RotMatrixZxyNeg
-                 * reduces to it when rotX=rotY=0) but MulMatrix-composes it,
-                 * preserving the anim's gun-forward pose and adding the elevation. */
-                func_80044F14(&coords[HarryBone_LeftUpperArm],  g_Player_FlexRotationX >> 1, Q12_ANGLE(0.0f), Q12_ANGLE(0.0f));
-                func_80044F14(&coords[HarryBone_RightUpperArm], g_Player_FlexRotationX >> 1, Q12_ANGLE(0.0f), Q12_ANGLE(0.0f));
-#else
                 Math_RotMatrixZ(g_Player_FlexRotationX >> 1, &coords[HarryBone_LeftUpperArm].coord);
                 Math_RotMatrixZ(g_Player_FlexRotationX >> 1, &coords[HarryBone_RightUpperArm].coord);
-#endif
             }
             break;
 
@@ -11502,16 +11505,8 @@ void func_8007D090(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINATE2* 
 
             // Apply flex rotation to torso and arms.
             func_80044F14(&coords[HarryBone_Torso], Q12_ANGLE(0.0f), g_Player_FlexRotationX >> 1, g_Player_FlexRotationY);
-#ifdef SH_PC_PORT
-            /* Compose (not overwrite) the upper-arm rotation -- see the Combat case
-             * above. Here flex decays to 0 in the None state, so this is a no-op on
-             * the arms while walking; overwriting would T-pose them every frame. */
-            func_80044F14(&coords[HarryBone_LeftUpperArm],  g_Player_FlexRotationX >> 1, Q12_ANGLE(0.0f), Q12_ANGLE(0.0f));
-            func_80044F14(&coords[HarryBone_RightUpperArm], g_Player_FlexRotationX >> 1, Q12_ANGLE(0.0f), Q12_ANGLE(0.0f));
-#else
             Math_RotMatrixZ(g_Player_FlexRotationX >> 1, &coords[HarryBone_LeftUpperArm].coord);
             Math_RotMatrixZ(g_Player_FlexRotationX >> 1, &coords[HarryBone_RightUpperArm].coord);
-#endif
             break;
 
         case PlayerState_Unk180:
