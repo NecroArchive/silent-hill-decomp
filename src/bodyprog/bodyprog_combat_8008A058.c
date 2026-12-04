@@ -47,10 +47,26 @@ u32 func_8008A058(s32 arg0) // 0x8008A058
 {
 #ifdef SH_PC_PORT
     /* On PC, gte_ldlzc(arg0) would dereference arg0 as a pointer (broken macro).
-     * func_80080540 returns (x^2+y^2+z^2)>>12; multiply by 4096 restores the square,
-     * and sqrtf gives the Q12 magnitude. Result matches the GTE LZCS/LZCR table lookup. */
-    if (!arg0) return 0;
-    return (u32)sqrtf((float)arg0 * 4096.0f);
+     * The retail body below, with the GTE leading-zero count done directly: the
+     * SQRT table has 8 bits of input, so the result is coarser than a float
+     * sqrt, and hits (the knockback direction is normalised by it) only land
+     * where retail's do with the same rounding. */
+    extern short SQRT[];
+    u32 a = (u32)arg0;
+    s32 zeros;
+    s32 idx;
+    s32 shift;
+    s32 tab;
+
+    if (arg0 <= 0)
+    {
+        return 0;
+    }
+    zeros = __builtin_clz(a) & 0x1E;
+    idx   = (zeros >= 24) ? (s32)(a << (zeros - 24)) : (s32)(a >> (24 - zeros));
+    tab   = SQRT[idx - 64];
+    shift = (zeros - 18) >> 1;
+    return (shift >= 0) ? (u32)(tab >> shift) : (u32)(tab << -shift);
 #else
     register s32  temp_t0 asm("t0");
     register u32  var_t1 asm("t1");
