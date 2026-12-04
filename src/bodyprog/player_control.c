@@ -310,6 +310,13 @@ static int     s_stepTapShiftAccum = 0;
 static int     s_attackShiftAccum  = 0;
 static VECTOR3 D_800C44E0;
 
+/* Forgotten on every map entry: the first frame in a new place must not read
+ * the last place's facing as a turn. */
+void Pc_PlayerTurnTrackReset(void)
+{
+    s_pcPlayerPrevValid = 0;
+}
+
 #define PC_STICK_SHIM_DEADZONE 24
 /* Many pads stop short of the rim (worn Xbox sticks read ~85% straight
  * ahead), so a sprint radius near 127 left a full push walking. */
@@ -4818,7 +4825,16 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
      * +12°/-12° flips ("very high sensitivity, overshoots out of bounds"
      * complaint). Track previous-frame rotation per-player and recompute
      * rotationSpeed.vy from the actual frame-to-frame delta. */
-    {
+    /* A demo runs the native lower-body machine, which turns Harry only
+     * through D_800C454C, so it takes the PSX formula. The frame delta would
+     * instead compare against wherever the previous demo left him: a turn
+     * that never happened on the first frame, which the Air Screamer reads,
+     * so the same demo played out differently after another one. */
+    if (g_SysWork.sysFlags & SysFlag_DemoActive) {
+        player->rotationSpeed.vy = (g_DeltaTime != 0) ? (D_800C454C << 8) / g_DeltaTime : 0;
+        s_pcPlayerPrevRotY       = player->rotation.vy;
+        s_pcPlayerPrevValid      = 1;
+    } else {
         if (s_pcPlayerPrevValid && g_DeltaTime != 0) {
             s32 dRot = (s32)(s16)(player->rotation.vy - s_pcPlayerPrevRotY);
             player->rotationSpeed.vy = (s16)((dRot << 8) / g_DeltaTime);

@@ -2080,6 +2080,11 @@ void GameState_Boot_Update(void) // 0x80032D1C
                 Map_EffectTexturesLoad(NO_VALUE);
                 Fs_QueueStartRead(FILE_ANIM_HB_BASE_ANM, FS_BUFFER_0);
                 GameFs_TitleGfxLoad();
+                /* The first attract demo's savegame/config file is read by the
+                 * logo screen too; without it the demo starts from a zeroed
+                 * file and ends on its first frame. */
+                Demo_SequenceAdvance(0);
+                Demo_DemoDataRead();
             }
 #endif
             ScreenFade_Start(true, false, false);
