@@ -3152,6 +3152,10 @@ void MainLoop(void) // 0x80032EE0
             vCount     = g_Demo_VideoPresentInterval * H_BLANKS_PER_TICK;
             vCountCopy = g_UncappedVBlanks * H_BLANKS_PER_TICK;
             g_VBlanks  = g_Demo_VideoPresentInterval;
+#ifdef SH_PC_PORT
+            /* Frame generation spreads its frames over the demo's own step. */
+            s_PcFrameTickHz = (interval > 0) ? (60 / interval) : 60;
+#endif
         }
         else
         {
