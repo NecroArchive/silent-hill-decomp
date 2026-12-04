@@ -12861,9 +12861,12 @@ void Player_Controller(void) // 0x8007F32C
          * of combat". Negative-list approach: allow fire in every
          * upper-body state >= Aim EXCEPT the two raising states
          * (AimStart=21, AimStartTargetLock=22) which are gun-raising
-         * animations where the firing pose isn't visually ready. */
-        && g_SysWork.playerWork.extra.upperBodyState != PlayerUpperBodyState_AimStart
-        && g_SysWork.playerWork.extra.upperBodyState != PlayerUpperBodyState_AimStartTargetLock
+         * animations where the firing pose isn't visually ready.
+         * Attract demos were recorded against the retail gate, which reads
+         * fire during the raise; demo 0's first shot is pressed there. */
+        && ((g_SysWork.sysFlags & SysFlag_DemoActive) ||
+            (g_SysWork.playerWork.extra.upperBodyState != PlayerUpperBodyState_AimStart
+          && g_SysWork.playerWork.extra.upperBodyState != PlayerUpperBodyState_AimStartTargetLock))
 #endif
         )
     {
