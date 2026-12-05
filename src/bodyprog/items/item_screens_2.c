@@ -16,6 +16,7 @@
 
 #ifdef SH_PC_PORT
 #include "pc_inventory_guard.h"
+#include "pc_coop_local.h"
 #include "pc_inventory_mouse.h"
 #include "pc_mouse_cursor.h"
 #include "lang_ar.h"
@@ -1550,6 +1551,11 @@ void Gfx_Inventory_ScrollArrowsDraw(s32* invSelectionId) // 0x8004EC7C
 bool Player_ItemRemove(u8 itemId, u8 count) // 0x8004EE94
 {
     s32 i;
+
+#ifdef SH_PC_PORT
+    /* Only map events call this, for key items given up to the world. */
+    Pc_Coop_ItemRemoved(itemId, count);
+#endif
 
     for (i = 0; i < g_SavegamePtr->inventorySlotCount; i++)
     {

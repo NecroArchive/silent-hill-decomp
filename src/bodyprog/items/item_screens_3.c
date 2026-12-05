@@ -17,6 +17,7 @@
 #include "sh_log.h"
 #include "pc_big_tmd.h" /* Pc_BigTmd_Resolve at the FS_BUFFER_5/8 consumers */
 #include "pc_inventory_guard.h"
+#include "pc_coop_local.h"
 
 /* Each of these is called earlier in this file than it is defined. Without a
  * prototype the call creates an implicit `int f()` declaration that then
@@ -4786,6 +4787,7 @@ void Inventory_AddSpecialItem(u8 itemId, u8 itemCount) // 0x80054CAC
 
     g_SavegamePtr->inventorySlotCount = func_8004F190(g_SavegamePtr);
     Pc_Inventory_LogAdded(itemId, itemCount);
+    Pc_Coop_ItemAdded(itemId, itemCount);
 #else
     g_SavegamePtr->items[g_SavegamePtr->inventorySlotCount].id_0    = itemId;
     g_SavegamePtr->items[g_SavegamePtr->inventorySlotCount].count_1 = itemCount;

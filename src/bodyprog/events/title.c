@@ -16,6 +16,7 @@
 #include "pc_qol_update.h"
 #include "pc_qol_mods.h"
 #include "pc_retroachievements.h"
+#include "pc_coop_local.h"
 #endif
 
 #include <psyq/libetc.h>
@@ -70,7 +71,7 @@ static s32 g_MainMenuState              = 0;
 static s32 g_MainMenu_SelectedEntry     = MainMenuEntry_Start;
 #ifdef SH_PC_PORT
 /* The port adds an Exit row, always available alongside Option. */
-#define MAINMENU_BASE_ENTRY_FLAGS ((1 << MainMenuEntry_Start) | (1 << MainMenuEntry_Option) | (1 << MainMenuEntry_Exit))
+#define MAINMENU_BASE_ENTRY_FLAGS ((1 << MainMenuEntry_Start) | (1 << MainMenuEntry_Option) | (1 << MainMenuEntry_Players) | (1 << MainMenuEntry_Exit))
 #else
 #define MAINMENU_BASE_ENTRY_FLAGS ((1 << MainMenuEntry_Start) | (1 << MainMenuEntry_Option))
 #endif
@@ -249,6 +250,7 @@ void GameState_MainMenu_Update(void) // 0x8003AB28
         GameState_MovieOpening,
         GameState_OptionScreen,
 #ifdef SH_PC_PORT
+        GameState_MainMenu, /* Players: toggled in place, never handed off. */
         GameState_MainMenu, /* Achievements: handled in MenuState_Achievements, never handed off. */
 #endif
         GameState_MovieIntro
@@ -546,6 +548,21 @@ void GameState_MainMenu_Update(void) // 0x8003AB28
                 g_MainMenu_SelectedEntry        = MainMenuEntry_Start;
                 g_Controller0->clickedBtnFlags |= g_GameWorkPtr->config.controllerConfig.enter;
                 skipToGameStep                  = 2;
+            }
+
+            /* Player-count row: confirm or left/right flips it in place, and
+             * player 2's Start asks for two. */
+            if (!exitConfirmActive)
+            {
+                if ((g_MainMenu_SelectedEntry == MainMenuEntry_Players &&
+                     ((g_Controller0->clickedBtnFlags & g_GameWorkPtr->config.controllerConfig.enter) ||
+                      (g_Controller0->pulsedBtnFlags & (ControllerFlag_LStickLeft | ControllerFlag_LStickRight)))) ||
+                    (Pc_Coop_P2StartClicked() && !Pc_Coop_TwoPlayers()))
+                {
+                    Pc_Coop_TogglePlayers();
+                    SD_Call(Sfx_MenuMove);
+                    g_Controller0->clickedBtnFlags &= ~g_GameWorkPtr->config.controllerConfig.enter;
+                }
             }
 
             if (g_MainMenu_SelectedEntry == MainMenuEntry_Exit &&
@@ -1037,6 +1054,7 @@ static void MainMenu_MainTextDraw(void) // 0x8003B568
         "START",
         "OPTION",
 #ifdef SH_PC_PORT
+        "PLAYERS", /* Drawn as Pc_Coop_PlayersLabel(). */
         "ACHIEVEMENTS",
         "EXIT" /* PC port: quits the game. */
 #else
@@ -1050,9 +1068,10 @@ static void MainMenu_MainTextDraw(void) // 0x8003B568
     s32 i;
 
 #ifdef SH_PC_PORT
-    s32 base;
-    s32 rowY;
-    s32 slot;
+    s32         base;
+    s32         rowY;
+    s32         slot;
+    const char* label;
 
     MainMenu_LayoutSync();
     base = Nm_SlotBase(s_MainMenu_RowCount, MAINMENU_WINDOW_SLOTS);
@@ -1067,17 +1086,18 @@ static void MainMenu_MainTextDraw(void) // 0x8003B568
         {
             continue;
         }
-        id = s_MainMenu_Order[i];
+        id    = s_MainMenu_Order[i];
+        label = (id == MainMenuEntry_Players) ? Pc_Coop_PlayersLabel() : MAIN_MENU_ENTRY_STRINGS[id];
 
         /* Translated entries and patch-specific selection markers can have
          * different widths; untranslated retail rows keep their constants. */
         {
-            const char* tr   = Pc_LangMenuText(MAIN_MENU_ENTRY_STRINGS[id]);
+            const char* tr   = Pc_LangMenuText(label);
             /* STR_OFFSETS_X holds hand-measured centres for the retail rows, so
              * keep using them when the text is untranslated. The port's rows
              * have no authored offset (index 4's was for "EXTRA"), so centre
              * them from the measured width in every language, English included. */
-            s32         offX = (tr == MAIN_MENU_ENTRY_STRINGS[id] && id < MainMenuEntry_Achievements)
+            s32         offX = (tr == label && id < MainMenuEntry_Players)
                                    ? STR_OFFSETS_X[id]
                                    : ((Pc_LangMenuTextWidth(tr) +
                                        Pc_LangMenuTextWidth(Pc_LangMenuText("["))) >> 1);
@@ -1107,7 +1127,7 @@ static void MainMenu_MainTextDraw(void) // 0x8003B568
             Gfx_StringDraw("_", DEFAULT_MAP_MESSAGE_LENGTH);
         }
 
-        Gfx_StringDraw(MAIN_MENU_ENTRY_STRINGS[id], DEFAULT_MAP_MESSAGE_LENGTH);
+        Gfx_StringDraw(label, DEFAULT_MAP_MESSAGE_LENGTH);
 
         if (id == g_MainMenu_SelectedEntry)
         {

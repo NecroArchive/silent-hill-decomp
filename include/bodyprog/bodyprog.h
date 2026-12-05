@@ -89,11 +89,13 @@ typedef enum _MainMenuEntry
     MainMenuEntry_Start    = 2,
     MainMenuEntry_Option   = 3,
 #ifdef SH_PC_PORT
-    /* PC port: the unused Extra slot becomes Achievements, then the port's Exit
-     * row. Draw order is entry order, so both sit under Option. */
-    MainMenuEntry_Achievements = 4,
-    MainMenuEntry_Exit         = 5,
-    MainMenuEntry_Count        = 6
+    /* PC port: the unused Extra slot becomes the Arcade1Up player-count row,
+     * then Achievements, then the port's Exit row. Draw order is entry order,
+     * so all three sit under Option. */
+    MainMenuEntry_Players      = 4,
+    MainMenuEntry_Achievements = 5,
+    MainMenuEntry_Exit         = 6,
+    MainMenuEntry_Count        = 7
 #else
     MainMenuEntry_Extra    = 4, /** @unused The extra options menu may have been accessible via the main menu. */
 

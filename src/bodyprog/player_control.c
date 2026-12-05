@@ -1978,11 +1978,8 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
         func_8004C564(g_SysWork.playerCombat.weaponAttack, (playerProps.gasWeaponPowerTimer != 0) ? 4 : 2);
     }
 
-#ifdef SH_PC_PORT
-    /* Shared savegame state and a map hook keyed to player 1: not player 2's. */
-    if (!g_PcCoopP2Pass)
-#endif
     {
+        /* Local co-op swaps each player's ampoule reserve in with their inventory. */
         g_SavegamePtr->healthSaturation -= g_DeltaTime;
         g_SavegamePtr->healthSaturation = CLAMP(g_SavegamePtr->healthSaturation, Q12(0.0f), Q12(300.0f));
 
@@ -1992,6 +1989,10 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
             g_SysWork.playerWork.player.health  = CLAMP(g_SysWork.playerWork.player.health, Q12(0.0f), Q12(100.0f));
         }
 
+#ifdef SH_PC_PORT
+        /* A map hook keyed to player 1, not player 2's. */
+        if (!g_PcCoopP2Pass)
+#endif
         if (g_SavegamePtr->mapIdx == MapIdx_MAP2_S00)
         {
             g_MapOverlayHdr.func_108();
@@ -3760,9 +3761,7 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                     {
                         g_MapOverlayHdr.playerAnimLock();
 #ifdef SH_PC_PORT
-                        if (g_PcCoopP2Pass)
-                            Pc_Coop_P2Died();
-                        else
+                        if (!Pc_Coop_PlayerDied())
 #endif
                         SysWork_StateSetNext(SysState_GameOver);
 
@@ -3858,9 +3857,7 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                         g_MapOverlayHdr.playerAnimLock();
 
 #ifdef SH_PC_PORT
-                        if (g_PcCoopP2Pass)
-                            Pc_Coop_P2Died();
-                        else
+                        if (!Pc_Coop_PlayerDied())
 #endif
                         SysWork_StateSetNext(SysState_GameOver);
 
@@ -4472,9 +4469,7 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                 g_MapOverlayHdr.playerAnimLock();
 
 #ifdef SH_PC_PORT
-                if (g_PcCoopP2Pass)
-                    Pc_Coop_P2Died();
-                else
+                if (!Pc_Coop_PlayerDied())
 #endif
                 SysWork_StateSetNext(SysState_GameOver);
 
@@ -4585,9 +4580,7 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                 g_MapOverlayHdr.playerAnimLock();
 
 #ifdef SH_PC_PORT
-                if (g_PcCoopP2Pass)
-                    Pc_Coop_P2Died();
-                else
+                if (!Pc_Coop_PlayerDied())
 #endif
                 SysWork_StateSetNext(SysState_GameOver);
 
@@ -4636,9 +4629,7 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                 g_MapOverlayHdr.playerAnimLock();
 
 #ifdef SH_PC_PORT
-                if (g_PcCoopP2Pass)
-                    Pc_Coop_P2Died();
-                else
+                if (!Pc_Coop_PlayerDied())
 #endif
                 SysWork_StateSetNext(SysState_GameOver);
 
@@ -5288,9 +5279,6 @@ static void Pc_FreeAimGunUpperBody(s_SubCharacter* player, s_PlayerExtra* extra,
                     Items_AmmoReloadCalculation(&cur, &tot, g_SysWork.playerCombat.weaponAttack);
                     g_SysWork.playerCombat.currentWeaponAmmo = cur;
                     g_SysWork.playerCombat.totalWeaponAmmo   = tot;
-#ifdef SH_PC_PORT
-                    if (!g_PcCoopP2Pass)
-#endif
                     for (i = 0; i < INV_ITEM_COUNT_MAX; i++)
                     {
                         if (g_SavegamePtr->items[i].id_0 == (g_SysWork.playerCombat.weaponAttack + InvItemId_KitchenKnife))
@@ -7433,9 +7421,6 @@ bool Player_UpperBodyMainUpdate(s_SubCharacter* player, s_PlayerExtra* extra) //
                     g_SysWork.playerCombat.currentWeaponAmmo = currentAmmoVar;
                     g_SysWork.playerCombat.totalWeaponAmmo   = totalAmmoVar;
 
-#ifdef SH_PC_PORT
-                    if (!g_PcCoopP2Pass)
-#endif
                     for (i = 0; i < INV_ITEM_COUNT_MAX; i++)
                     {
                         if (g_SavegamePtr->items[i].id_0 == (g_SysWork.playerCombat.weaponAttack + InvItemId_KitchenKnife))
@@ -7615,9 +7600,6 @@ void Player_CombatStateUpdate(s_SubCharacter* player, s_PlayerExtra* extra) // 0
 
                     if (g_SysWork.playerCombat.weaponAttack >= WEAPON_ATTACK(EquippedWeaponId_Handgun, AttackInputType_Tap))
                     {
-#ifdef SH_PC_PORT
-                        if (!g_PcCoopP2Pass)
-#endif
                         for (i = 0; i < INV_ITEM_COUNT_MAX; i++)
                         {
                             if (g_SavegamePtr->items[i].id_0 == (g_SysWork.playerCombat.weaponAttack + InvItemId_KitchenKnife))
@@ -13830,6 +13812,20 @@ void Pc_PlayerControl_SwapState(u8* other)
             other[k] = t;
         }
         other += n;
+    }
+}
+
+void Pc_PlayerControl_LoadState(const u8* src)
+{
+    size_t i;
+
+    for (i = 0; i < ARRAY_SIZE(s_PcPlayerSwapList); i++)
+    {
+        u8*    dst = (u8*)s_PcPlayerSwapList[i].p;
+        size_t k;
+
+        for (k = 0; k < s_PcPlayerSwapList[i].n; k++)
+            dst[k] = *src++;
     }
 }
 

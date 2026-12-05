@@ -92,6 +92,9 @@ extern const unsigned char* g_sdlKeyboardState;
 #include "bodyprog/sound/sound_system.h"
 #include "screens/b_konami/b_konami.h"
 #include "control_style.h"
+#ifdef SH_PC_PORT
+#include "pc_coop_local.h"
+#endif
 
 #include "bodyprog/memcard.h"
 #include "bodyprog/sys/game_main.h"
@@ -2431,6 +2434,9 @@ void MainLoop(void) // 0x80032EE0
         }
 #endif
         // Update input.
+#ifdef SH_PC_PORT
+        Pc_Coop_FrameInputPre();
+#endif
         Joy_ReadP1();
         Demo_ControllerDataUpdate();
 #ifdef SH_PC_PORT
@@ -2443,6 +2449,9 @@ void MainLoop(void) // 0x80032EE0
         Joy_ControllerDataUpdate();
 
 #ifdef SH_PC_PORT
+        /* Local co-op: player 2's panel, and who g_Controller0 speaks for. */
+        Pc_Coop_FrameInputPost();
+
         /* Console input mode: suppress controller input HERE, after the pad
          * parse refills g_Controller0 and before game logic reads it — zeroing
          * later in the loop gets overwritten by the next frame's parse before
