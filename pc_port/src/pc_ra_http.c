@@ -285,8 +285,6 @@ int Pc_RaHttpDownloadFile(const char* url, const char* path, volatile long long*
     return (int)status;
 }
 
-}
-
 #elif defined(__ANDROID__)
 
 /* The NDK ships neither WinHTTP nor libcurl, which is the only reason
