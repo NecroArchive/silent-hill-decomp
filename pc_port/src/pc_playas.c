@@ -1103,3 +1103,136 @@ void Pc_PlayAs_Init(void)
         SH_DBG("[PLAYAS] unknown player_character '%s' — playing as Harry", g_PcConfig.playerCharacter);
     }
 }
+
+/* ---- local co-op: a second body on player 2's own coords -----------------
+ *
+ * Player 2 runs the same Harry animations on its own copy of playerBoneCoords
+ * (the co-op state swap carries the array), so a stock body is drawn on it the
+ * way Play As draws one for player 1: the skin's static bind offsets in the
+ * coords, its foot height through HB_BASE's rootYOffset byte while player 2's
+ * Player_Update runs, and its props hidden. Nothing here touches player 1's
+ * retarget state. */
+
+int Pc_PlayAs_CharaIdByName(const char* name)
+{
+    int i;
+
+    if (name == NULL)
+        return Chara_Harry;
+    for (i = 0; i < PLAYAS_BUILTIN; i++)
+        if (strcasecmp(s_builtin[i].name, name) == 0)
+            return s_builtin[i].charaId;
+    return Chara_Harry;
+}
+
+int Pc_PlayAs_RigFor(int charaId, int outT[18][3], unsigned char outHas[18], int* outRootY)
+{
+    u8*    harryAnm = (u8*)FS_BUFFER_0;
+    s32    harryT[PLAYAS_BONE_MAX][3];
+    u8     harryHas[PLAYAS_BONE_MAX];
+    s32    skinT[PLAYAS_BONE_MAX][3];
+    u8     skinHas[PLAYAS_BONE_MAX];
+    u8     harryRootY;
+    u8     throwaway;
+    int    bones;
+    s16    animFileIdx;
+    s32    size;
+    s32    pump = 0;
+    u8*    buf;
+    int    i;
+
+    if (charaId == Chara_Harry || !PlayAs_HarryAnmReady(harryAnm))
+        return 0;
+
+    /* Harry's own values: the header byte is player 1's skin height while a
+     * Play As skin is worn, so take the latched original then. */
+    if (s_harryBindLatched)
+    {
+        memcpy(harryT, s_harryBindT, sizeof(harryT));
+        memcpy(harryHas, s_harryBindHas, sizeof(harryHas));
+        harryRootY = s_rootYOrig;
+    }
+    else
+    {
+        PlayAs_ReadBinds(harryAnm, harryT, harryHas, &bones, &harryRootY);
+    }
+
+    animFileIdx = CHARA_FILE_INFOS[charaId].animFileIdx;
+    if (animFileIdx == (s16)NO_VALUE)
+        return 0;
+    size = Fs_GetFileSectorAlignedSize(animFileIdx);
+    if (size <= 0x14 + PLAYAS_BONE_MAX * 6)
+        return 0;
+    buf = (u8*)calloc(1, (size_t)size);
+    if (buf == NULL)
+        return 0;
+    Fs_QueueStartRead(animFileIdx, buf);
+    while (Fs_QueueGetLength() > 0 && pump++ < 100000)
+        Fs_QueueUpdate();
+
+    bones = 0;
+    if (buf[0] == 0x94 && buf[1] == 0x01 && buf[0x12] <= 4 && buf[0x06] >= PLAYAS_BONE_MAX)
+        PlayAs_ReadBinds(buf, skinT, skinHas, &bones, &throwaway);
+    free(buf);
+    if (bones < PLAYAS_BONE_MAX)
+        return 0;
+
+    for (i = 0; i < PLAYAS_BONE_MAX; i++)
+    {
+        outHas[i]  = (u8)(i > 0 && skinHas[i] && harryHas[i]);
+        outT[i][0] = skinT[i][0];
+        outT[i][1] = skinT[i][1];
+        outT[i][2] = skinT[i][2];
+    }
+    {
+        s32 rootY = (s32)harryRootY - (PlayAs_LegDrop(harryT, harryHas) - PlayAs_LegDrop(skinT, outHas));
+
+        *outRootY = rootY < 0 ? 0 : (rootY > 255 ? 255 : rootY);
+    }
+    return 1;
+}
+
+unsigned long long Pc_PlayAs_HideProps(void* charaModel, int charaId)
+{
+    s_CharaModel*      model = (s_CharaModel*)charaModel;
+    const char* const* hide  = Pc_PlayAs_HiddenPartsFor(charaId);
+    unsigned long long saved = 0;
+    int                i;
+    int                j;
+
+    if (model == NULL || !model->isLoaded || model->lmHdr == NULL)
+        return 0;
+    for (i = 0; i < model->lmHdr->modelCount && i < 56; i++)
+    {
+        s_LinkedBone* bone = &model->skeleton.bones_8[i];
+
+        if (bone->bone.modelInfo.modelHdr == NULL)
+            continue;
+        if (bone->bone.modelInfo.field_0 & (1u << 31))
+            saved |= 1ull << i;
+        for (j = 0; hide != NULL && hide[j] != NULL; j++)
+            if (PlayAs_PartNameIs(bone->bone.modelInfo.modelHdr->name.str, hide[j]))
+                bone->bone.modelInfo.field_0 |= 1u << 31;
+    }
+    return saved;
+}
+
+void Pc_PlayAs_RestoreProps(void* charaModel, unsigned long long saved)
+{
+    s_CharaModel* model = (s_CharaModel*)charaModel;
+    int           i;
+
+    if (model == NULL || !model->isLoaded || model->lmHdr == NULL)
+        return;
+    for (i = 0; i < model->lmHdr->modelCount && i < 56; i++)
+    {
+        s_LinkedBone* bone = &model->skeleton.bones_8[i];
+
+        if (bone->bone.modelInfo.modelHdr == NULL)
+            continue;
+        if (saved & (1ull << i))
+            bone->bone.modelInfo.field_0 |= 1u << 31;
+        else
+            bone->bone.modelInfo.field_0 &= ~(1u << 31);
+    }
+}

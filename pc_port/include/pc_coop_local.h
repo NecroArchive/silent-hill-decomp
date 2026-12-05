@@ -31,6 +31,14 @@ void Pc_Coop_NpcEnd(int swapped);
 void Pc_Coop_ItemAdded(unsigned char itemId, unsigned char count);
 void Pc_Coop_ItemRemoved(unsigned char itemId, unsigned char count);
 
+/* The camera between the players. vc_util.c hands in player 1's position and
+ * head (VECTOR3*) and gets back the point to aim the game's camera at; 0 when
+ * it should follow player 1 as usual. */
+int Pc_Coop_CameraSubject(void* pos, void* head);
+/* After the game camera has been set each gameplay frame: widens the
+ * projection to keep both players in the picture. */
+void Pc_Coop_CameraApply(void);
+
 /* 1 once player 2 has joined. */
 int Pc_Coop_Active(void);
 

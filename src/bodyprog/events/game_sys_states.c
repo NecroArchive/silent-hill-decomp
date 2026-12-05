@@ -348,6 +348,7 @@ void GameState_InGame_Update(void) // 0x80038BD4
         {
             extern void DebugCamera_Update(void);
             DebugCamera_Update();
+            Pc_Coop_CameraApply();
         }
 #endif
 

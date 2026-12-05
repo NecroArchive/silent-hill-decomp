@@ -38,6 +38,10 @@ void Pc_ControlStyleSet(int style);
  * the Change-Camera action. Persisted like Pc_ControlStyleSet. */
 void Pc_ControlStyleCycle(void);
 
+/* Switch the camera style for local co-op without saving it. Set and Cycle
+ * do nothing while two players are set. */
+void Pc_ControlStyleForce(int style);
+
 int         Pc_ControlStyleCount(void);
 const char* Pc_ControlStyleId(int idx);
 const char* Pc_ControlStyleLabel(int idx);

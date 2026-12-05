@@ -7,6 +7,9 @@
 #include "bodyprog/view/vc_util.h"
 #include "bodyprog/view/vw_system.h"
 #include "bodyprog/math/math.h"
+#ifdef SH_PC_PORT
+#include "pc_coop_local.h"
+#endif
 
 #define V_BLANKS_MULT 11
 
@@ -150,10 +153,40 @@ void vcMoveAndSetCamera(bool in_connect_f, bool change_debug_mode, bool for_f, b
                 vcWorkSetFlags(VC_NOFLAG, VC_INHIBIT_FAR_WATCH_F);
             }
 
+#ifdef SH_PC_PORT
+            /* Local co-op: aim at the point between the two players. Their
+             * movement is left out, since the lead it gives the camera would
+             * follow player 1 alone. */
+            {
+                VECTOR3 subj_pos = hr_p->position;
+
+                if (!in_connect_f && Pc_Coop_CameraSubject(&subj_pos, &hr_head_pos))
+                {
+                    Collision_SurfaceGet(&coll, subj_pos.vx, subj_pos.vz);
+                    grnd_y = (coll.groundHeight == Q12(8.0f)) ? Q12(0.0f) : coll.groundHeight;
+
+                    hero_top_y    = subj_pos.vy + Q12(-1.7f);
+                    hero_bottom_y = subj_pos.vy + Q12_MULT(g_WorldGfxWork.vcCameraInternalInfo.ev_cam_rate, Q12(-0.5f));
+
+                    vcSetSubjChara(&subj_pos, hero_bottom_y, hero_top_y, grnd_y,
+                                   &hr_head_pos,
+                                   Q12(0.0f), hr_p->headingAngle, Q12(0.0f),
+                                   hr_p->rotation.vy, Q12_ANGLE(120.0f), Q12(11.0f));
+                }
+                else
+                {
+                    vcSetSubjChara(&hr_p->position, hero_bottom_y, hero_top_y, grnd_y,
+                                   &hr_head_pos,
+                                   hr_p->moveSpeed, hr_p->headingAngle, hr_p->rotationSpeed.vy,
+                                   hr_p->rotation.vy, Q12_ANGLE(120.0f), Q12(11.0f));
+                }
+            }
+#else
             vcSetSubjChara(&hr_p->position, hero_bottom_y, hero_top_y, grnd_y,
                            &hr_head_pos,
                            hr_p->moveSpeed, hr_p->headingAngle, hr_p->rotationSpeed.vy,
                            hr_p->rotation.vy, Q12_ANGLE(120.0f), Q12(11.0f));
+#endif
 
             g_WorldGfxWork.vcCameraInternalInfo.mv_smooth = vcExecCamera();
             break;

@@ -20,8 +20,17 @@
  * equipped last.
  *
  * A player whose death animation ends while the other is still up comes back
- * beside them a few seconds later; with both down it is game over. Player 2 is
- * held near player 1 because the one camera follows player 1. */
+ * beside them a few seconds later; with both down it is game over.
+ *
+ * One screen for two: the game's own camera is aimed at the point between the
+ * players (vc_util.c asks Pc_Coop_CameraSubject), and the projection widens as
+ * they spread apart (Pc_Coop_CameraApply). At the widest view a player who
+ * would leave the picture keeps running on the spot until the other comes
+ * closer. The alternate cameras are off while two players are set, since
+ * they steer from player 1's mouse and stick.
+ *
+ * Player 2 wears a stock body (player2_character, Cybil by default) on its own
+ * copy of the bone coords. */
 #include "pc_coop_local.h"
 #include "pc_arcade_p2.h"
 #include <psyq/libgte.h>
@@ -30,12 +39,17 @@
 #include "bodyprog/item_screens.h"
 #include "bodyprog/math/math.h"
 #include "bodyprog/player.h"
+#include "bodyprog/screen/cutscene_border.h"
 #include "bodyprog/screen/screen_data.h"
 #include "bodyprog/sys/joy.h"
 #include "main/fsqueue.h"
 #include "maps/characters/harry.h"
 #include "pc_config.h"
 #include "pc_inventory_guard.h"
+#include "pc_playas.h"
+#include "control_style.h"
+#include "bodyprog/view/vw_system.h"
+#include <psyq/libgs.h>
 #include "sh_log.h"
 
 #include <stdlib.h>
@@ -48,14 +62,32 @@ extern void   Pc_PlayerControl_LoadState(const u8* src);
 extern int    g_DebugThirdPersonCam;
 extern int    g_PcFpsCam;
 
-#define COOP_SOFT_LEASH   Q12(4.0f)  /* player 2 is held within this of player 1 */
-#define COOP_TELEPORT     Q12(8.0f)  /* beyond this (a door, a cut) it is moved beside player 1 */
+#define COOP_TELEPORT     Q12(20.0f) /* beyond this player 2 is moved beside player 1 */
+/* One frame's move of more than this is a warp (a door, a scripted move), not
+ * walking: player 2 is brought along, and the screen leash leaves it alone. */
+#define COOP_WARP         Q12(2.0f)
 #define COOP_BEHIND       Q12(0.8f)
 #define COOP_RESPAWN_TIME Q12(4.0f)
 
 /* Weapon-bound animation entries GameFs_WeaponInfoUpdate rewrites. */
 #define COOP_WEAPON_ANIM_FIRST 56
 #define COOP_WEAPON_ANIM_COUNT 20
+
+/* Widest view, as a share of the game's projection distance: 60% is about
+ * 100 degrees across, the most the fixed shots take before they bend. */
+#define COOP_ZOOM_MIN      0.60f
+/* Share of the half-screen a player may use before the view widens; the leash
+ * allows a little more, so the zoom always moves first. */
+#define COOP_ZOOM_MARGIN   0.80f
+#define COOP_LEASH_MARGIN  0.92f
+#define COOP_SCREEN_HALF_W 160.0f
+#define COOP_SCREEN_HALF_H 112.0f
+#define COOP_DOLLY_MAX     (3.0f * 256.0f) /* furthest pull-back, Q8 */
+#define COOP_NEAR_Z        (1.0f * 256.0f) /* nobody nearer the lens than this, Q8 */
+/* Players are framed by the waist: the game's own chase shots often crop the
+ * feet or head of a lone player, so a whole-body test would zoom out with the
+ * players standing together. */
+#define COOP_FRAME_LIFT    Q12(-0.9f)
 
 int g_PcCoopP2Pass = 0;
 
@@ -96,6 +128,25 @@ static s8               s_lastMapIdx = -1;
 static int              s_p2Live;         /* player 2 took its turn this frame and is alive */
 static int              s_mirroring;
 static u8               s_npcTargetsP2[NPC_COUNT_MAX];
+
+static VECTOR3          s_p1LastPass;     /* player 1 where player 2 last took a turn */
+static int              s_p1LastValid;
+static VECTOR3          s_p2Pos;          /* player 2 for the camera, from its last turn */
+static int              s_frameBoth;      /* the camera frames both players */
+static int              s_frameP2;        /* player 1 is down: the camera follows player 2 */
+static float            s_zoomH;          /* projection distance in use, 0 = the game's own */
+static MATRIX           s_viewMat;        /* this frame's camera, world (Q8) to view */
+static int              s_viewValid;
+static int              s_zoomApplied;
+static float            s_dolly;          /* camera pull-back in use, Q8 */
+static int              s_styleForced;
+static int              s_savedStyle;
+
+static int              s_p2CharaId = -1;
+static int              s_p2RigOk;
+static int              s_p2T[18][3];
+static unsigned char    s_p2Has[18];
+static int              s_p2RootY;
 
 static void Coop_MemSwap(u8* a, u8* b, size_t n)
 {
@@ -241,14 +292,308 @@ static void Coop_Leash(const VECTOR3* p1Pos, q3_12 p1Yaw)
     q19_12          d  = SquareRoot12(FP_MULTIPLY_PRECISE(dx, dx, Q12_SHIFT) + FP_MULTIPLY_PRECISE(dz, dz, Q12_SHIFT));
 
     if (d > COOP_TELEPORT || abs(p2->position.vy - p1Pos->vy) > Q12(3.0f))
-    {
         Coop_PlaceBeside(p1Pos, p1Yaw);
+}
+
+static int Coop_Moved(const VECTOR3* a, const VECTOR3* b, q19_12 by)
+{
+    return abs(a->vx - b->vx) > by || abs(a->vz - b->vz) > by || abs(a->vy - b->vy) > by;
+}
+
+/* ---- the shared screen ----------------------------------------------------
+ *
+ * All in the game camera's own view space (Q8, through s_viewMat, captured
+ * before the pull-back below is added). The view first widens, down to
+ * COOP_ZOOM_MIN of the game's projection distance; past that the camera backs
+ * away along its line of sight, up to COOP_DOLLY_MAX. The chase shots sit
+ * under two metres behind their subject, so with the players spread along the
+ * view the nearer one would otherwise end up behind the lens. */
+
+static float Coop_BaseH(void)
+{
+    return (float)g_GameWork.gsScreenHeight;
+}
+
+static void Coop_ViewPoint(const VECTOR3* p, float out[3])
+{
+    const MATRIX* m  = &s_viewMat;
+    float         wx = (float)p->vx / 16.0f;
+    float         wy = (float)(p->vy + COOP_FRAME_LIFT) / 16.0f;
+    float         wz = (float)p->vz / 16.0f;
+
+    out[0] = (m->m[0][0] * wx + m->m[0][1] * wy + m->m[0][2] * wz) / 4096.0f + (float)m->t[0];
+    out[1] = (m->m[1][0] * wx + m->m[1][1] * wy + m->m[1][2] * wz) / 4096.0f + (float)m->t[1];
+    out[2] = (m->m[2][0] * wx + m->m[2][1] * wy + m->m[2][2] * wz) / 4096.0f + (float)m->t[2];
+}
+
+/* How far the camera must back away for a point to sit inside margin of the
+ * screen at projection distance h; <= 0 when it already does. */
+static float Coop_PointPull(const float v[3], float h, float margin)
+{
+    float ax   = v[0] < 0.0f ? -v[0] : v[0];
+    float ay   = v[1] < 0.0f ? -v[1] : v[1];
+    float pull = COOP_NEAR_Z - v[2];
+    float t;
+
+    if ((t = ax * h / (COOP_SCREEN_HALF_W * margin) - v[2]) > pull) pull = t;
+    if ((t = ay * h / (COOP_SCREEN_HALF_H * margin) - v[2]) > pull) pull = t;
+    return pull;
+}
+
+static float Coop_PairPull(const VECTOR3* a, const VECTOR3* b, float h, float margin)
+{
+    float va[3], vb[3];
+    float pa, pb;
+
+    Coop_ViewPoint(a, va);
+    Coop_ViewPoint(b, vb);
+    pa = Coop_PointPull(va, h, margin);
+    pb = Coop_PointPull(vb, h, margin);
+    return pa > pb ? pa : pb;
+}
+
+/* Largest projection distance that frames both without backing away. */
+static float Coop_PairH(const VECTOR3* a, const VECTOR3* b, float margin)
+{
+    const VECTOR3* pts[2] = { a, b };
+    float          h      = 1.0e9f;
+    int            i;
+
+    for (i = 0; i < 2; i++)
+    {
+        float v[3];
+        float ax, ay;
+
+        Coop_ViewPoint(pts[i], v);
+        if (v[2] < COOP_NEAR_Z)
+            return 0.0f;
+        ax = v[0] < 0.0f ? -v[0] : v[0];
+        ay = v[1] < 0.0f ? -v[1] : v[1];
+        if (ax > 0.5f && COOP_SCREEN_HALF_W * margin * v[2] / ax < h)
+            h = COOP_SCREEN_HALF_W * margin * v[2] / ax;
+        if (ay > 0.5f && COOP_SCREEN_HALF_H * margin * v[2] / ay < h)
+            h = COOP_SCREEN_HALF_H * margin * v[2] / ay;
+    }
+    return h;
+}
+
+/* At the widest, furthest view, a step that would carry a player out of the
+ * picture is taken back: they run on the spot. Only steps that make the
+ * framing worse are refused, so walking back toward the other always works,
+ * and a warp is never undone. Player 1 is live here and player 2 is in the
+ * buffers. */
+static void Coop_ScreenLeash(const VECTOR3* p2Before)
+{
+    VECTOR3* p1   = &g_SysWork.playerWork.player.position;
+    VECTOR3* p2   = &((s_PlayerWork*)s_otherState)->player.position;
+    float    hMin = Coop_BaseH() * COOP_ZOOM_MIN;
+    float    over = Coop_PairPull(p1, p2, hMin, COOP_LEASH_MARGIN);
+
+    if (over <= COOP_DOLLY_MAX || !s_viewValid)
+        return;
+
+    if (!Coop_Moved(p2, p2Before, COOP_WARP))
+    {
+        VECTOR3 back = *p2;
+
+        back.vx = p2Before->vx;
+        back.vz = p2Before->vz;
+        if (Coop_PairPull(p1, &back, hMin, COOP_LEASH_MARGIN) < over)
+        {
+            *p2  = back;
+            over = Coop_PairPull(p1, p2, hMin, COOP_LEASH_MARGIN);
+        }
+    }
+    if (over > COOP_DOLLY_MAX && s_p1LastValid && !Coop_Moved(p1, &s_p1LastPass, COOP_WARP))
+    {
+        VECTOR3 back = *p1;
+
+        back.vx = s_p1LastPass.vx;
+        back.vz = s_p1LastPass.vz;
+        if (Coop_PairPull(&back, p2, hMin, COOP_LEASH_MARGIN) < over)
+            *p1 = back;
+    }
+}
+
+int Pc_Coop_CameraSubject(void* posArg, void* headArg)
+{
+    VECTOR3* pos  = (VECTOR3*)posArg;
+    VECTOR3* head = (VECTOR3*)headArg;
+    q19_12   dx, dy, dz;
+
+    if (!s_frameBoth && !s_frameP2)
+        return 0;
+    dx = s_p2Pos.vx - pos->vx;
+    dy = s_p2Pos.vy - pos->vy;
+    dz = s_p2Pos.vz - pos->vz;
+    if (s_frameBoth)
+    {
+        dx /= 2;
+        dy /= 2;
+        dz /= 2;
+    }
+    pos->vx += dx;  pos->vy += dy;  pos->vz += dz;
+    head->vx += dx; head->vy += dy; head->vz += dz;
+    return 1;
+}
+
+void Pc_Coop_CameraApply(void)
+{
+    extern int g_DebugCamEnabled;
+    float      base = Coop_BaseH();
+    float      hMin = base * COOP_ZOOM_MIN;
+    float      target;
+    float      dollyTarget = 0.0f;
+    float      step;
+
+    /* GsWSMATRIX is the game camera's only until the frame's other views (the
+     * flashlight's, the item screens') are set, so keep this frame's copy. */
+    s_viewMat   = GsWSMATRIX;
+    s_viewValid = 1;
+
+    /* Only over the game's plain projection and camera: a cutscene's zoom ramp
+     * owns geom_screen_dist, the inventory and pickups draw with their own,
+     * and the free camera is the user's. */
+    if (!s_frameBoth || g_SysWork.sysState != SysState_Gameplay || g_DebugCamEnabled ||
+        vcWork.geom_screen_dist != g_GameWork.gsScreenHeight ||
+        vwViewPointInfo.vwcoord.super != NULL)
+    {
+        if (s_zoomApplied)
+        {
+            SetGeomScreen(vcWork.geom_screen_dist);
+            s_zoomApplied = 0;
+        }
+        if (!s_frameBoth)
+        {
+            s_zoomH = 0.0f;
+            s_dolly = 0.0f;
+        }
         return;
     }
-    if (d > COOP_SOFT_LEASH)
+
+    if (s_zoomH <= 0.0f)
+        s_zoomH = base;
+
+    target = Coop_PairH(&g_SysWork.playerWork.player.position, &s_p2Pos, COOP_ZOOM_MARGIN);
+    if (target > base)
+        target = base;
+    if (target < hMin)
     {
-        p2->position.vx = p1Pos->vx + (q19_12)(((s64)dx * COOP_SOFT_LEASH) / d);
-        p2->position.vz = p1Pos->vz + (q19_12)(((s64)dz * COOP_SOFT_LEASH) / d);
+        target      = hMin;
+        dollyTarget = Coop_PairPull(&g_SysWork.playerWork.player.position, &s_p2Pos, hMin, COOP_ZOOM_MARGIN);
+        if (dollyTarget > COOP_DOLLY_MAX)
+            dollyTarget = COOP_DOLLY_MAX;
+        if (dollyTarget < 0.0f)
+            dollyTarget = 0.0f;
+    }
+
+    /* Out quickly so nobody is clipped, back in gently. */
+    step = (float)g_DeltaTime / 4096.0f;
+    if (target < s_zoomH)
+        s_zoomH = (s_zoomH - target > step * base * 1.5f) ? s_zoomH - step * base * 1.5f : target;
+    else
+        s_zoomH = (target - s_zoomH > step * base * 0.35f) ? s_zoomH + step * base * 0.35f : target;
+    if (dollyTarget > s_dolly)
+        s_dolly = (dollyTarget - s_dolly > step * 1024.0f) ? s_dolly + step * 1024.0f : dollyTarget;
+    else
+        s_dolly = (s_dolly - dollyTarget > step * 256.0f) ? s_dolly - step * 256.0f : dollyTarget;
+
+    SetGeomScreen((s32)(s_zoomH + 0.5f));
+    s_zoomApplied = 1;
+
+    /* The camera's coord is in world space (no parent) and its third column is
+     * the line of sight, the same as the view matrix's third row. */
+    if (s_dolly > 0.5f)
+    {
+        MATRIX* c = &vwViewPointInfo.vwcoord.coord;
+
+        c->t[0] -= (s32)(s_viewMat.m[2][0] * s_dolly / 4096.0f);
+        c->t[1] -= (s32)(s_viewMat.m[2][1] * s_dolly / 4096.0f);
+        c->t[2] -= (s32)(s_viewMat.m[2][2] * s_dolly / 4096.0f);
+        vwViewPointInfo.vwcoord.flg = false;
+        vwSetViewInfo();
+    }
+}
+
+/* ---- player 2's body ------------------------------------------------------ */
+
+static s_CharaModel* Coop_P2Model(void)
+{
+    s_CharaModel* m;
+
+    if (s_p2CharaId < 0)
+    {
+        s_p2CharaId = Pc_PlayAs_CharaIdByName(g_PcConfig.player2Character);
+        s_p2RigOk   = s_p2CharaId != Chara_Harry && Pc_PlayAs_RigFor(s_p2CharaId, s_p2T, s_p2Has, &s_p2RootY);
+        SH_LOG("[COOP] player 2 body: %s (chara %d, rig %s)", g_PcConfig.player2Character, s_p2CharaId,
+               s_p2RigOk ? "ok" : "none");
+    }
+    if (s_p2CharaId == Chara_Harry)
+        return NULL;
+    m = g_WorldGfxWork.registeredCharaModels[s_p2CharaId];
+    if (m == NULL || m->charaId != s_p2CharaId || !m->isLoaded || m->lmHdr == NULL)
+        return NULL;
+    return m;
+}
+
+/* The body's own joint offsets on player 2's coords, which the state swap
+ * keeps apart from player 1's. Anim_BoneUpdate never rewrites a static
+ * translation, but Play As re-asserts player 1's every Player_Update. */
+static void Coop_P2RigApply(void)
+{
+    int i;
+
+    for (i = 1; i < 18; i++)
+    {
+        if (s_p2Has[i])
+        {
+            g_SysWork.playerBoneCoords[i].coord.t[0] = s_p2T[i][0];
+            g_SysWork.playerBoneCoords[i].coord.t[1] = s_p2T[i][1];
+            g_SysWork.playerBoneCoords[i].coord.t[2] = s_p2T[i][2];
+        }
+    }
+}
+
+static void Coop_P2Draw(s_CharaModel* body)
+{
+    s_CharaModel*      harry = g_WorldGfxWork.registeredCharaModels[Chara_Harry];
+    unsigned long long hidden;
+
+    if (body == NULL)
+    {
+        func_8003DA9C(Chara_Harry, g_SysWork.playerBoneCoords, 1, g_SysWork.playerWork.player.timer_C6, 0);
+        return;
+    }
+    /* Drawn through Harry's row so the held weapon, lighting and flashlight
+     * handling stay the player's; the body's in-hand props are hidden only
+     * for this draw, since a native NPC of the same character may need them. */
+    hidden = Pc_PlayAs_HideProps(body, s_p2CharaId);
+    g_WorldGfxWork.registeredCharaModels[Chara_Harry] = body;
+    func_8003DA9C(Chara_Harry, g_SysWork.playerBoneCoords, 1, g_SysWork.playerWork.player.timer_C6, 0);
+    g_WorldGfxWork.registeredCharaModels[Chara_Harry] = harry;
+    Pc_PlayAs_RestoreProps(body, hidden);
+}
+
+/* 2 players means the game's own camera; whatever was chosen comes back with
+ * 1 player. Runs every frame, so a style picked meanwhile is undone at once. */
+static void Coop_CameraModeGuard(void)
+{
+    if (s_twoPlayers)
+    {
+        if (g_ControlStyle != ControlStyle_Classic)
+        {
+            if (!s_styleForced)
+            {
+                s_savedStyle  = g_ControlStyle;
+                s_styleForced = 1;
+            }
+            Pc_ControlStyleForce(ControlStyle_Classic);
+        }
+    }
+    else if (s_styleForced)
+    {
+        s_styleForced = 0;
+        Pc_ControlStyleForce(s_savedStyle);
     }
 }
 
@@ -329,6 +674,9 @@ static void Coop_Join(void)
     memset(s_npcTargetsP2, 0, sizeof(s_npcTargetsP2));
     s_placeNextPass = 1;
     s_lastMapIdx    = g_SavegamePtr->mapIdx;
+    s_p1LastValid   = 0;
+    s_frameBoth     = 0;
+    s_frameP2       = 0;
     s_joined        = 1;
     SH_LOG("[COOP] player 2 joined");
 }
@@ -343,6 +691,8 @@ static void Coop_Leave(const char* why)
     s_joined      = 0;
     s_menuPending = 0;
     s_p2Live      = 0;
+    s_frameBoth   = 0;
+    s_frameP2     = 0;
     memset(s_dead, 0, sizeof(s_dead));
     SH_LOG("[COOP] player 2 left (%s)", why);
 }
@@ -378,6 +728,8 @@ static int Coop_InGameplay(void)
 
 void Pc_Coop_FrameInputPre(void)
 {
+    Coop_CameraModeGuard();
+
     /* Restore player 1's own controller before the parse, so its edges are
      * derived from what player 1 actually held last frame. */
     if (s_p1Overridden)
@@ -552,18 +904,34 @@ void Pc_Coop_Player2Pass(void)
     s8      p1Weapon;
     s8      p2Weapon;
     int     savedThirdPerson, savedFps, savedControl2d, savedMovementOriginal;
+    VECTOR3 p2Before;
+    s_CharaModel* body;
+    int     rig;
+    u8      rootYSaved = 0;
 
     s_p2Live = 0;
     if (!s_twoPlayers || s_menuOwner != 0 || (g_SysWork.sysFlags & SysFlag_DemoActive))
+    {
+        s_frameBoth = 0;
+        s_frameP2   = 0;
         return;
+    }
 
     /* Cutscenes, item pickups, doors and menus are player 1's alone, and the
-     * scripted code drives "the player" directly, so player 2 sits them out and
-     * is brought back beside player 1 afterwards. It also joins only once
-     * player 1 is free to move: a copy of a frozen player stays frozen. */
+     * scripted code drives "the player" directly, so player 2 sits them out.
+     * It is brought back beside player 1 only if player 1 was moved meanwhile
+     * (a door, a scripted walk). It also joins only once player 1 is free to
+     * move: a copy of a frozen player stays frozen. The camera keeps framing
+     * both through a pickup or a message, but not through a cutscene, where
+     * player 2 is not drawn. */
     if (g_SysWork.sysState != SysState_Gameplay || g_Player_DisableControl)
     {
-        s_placeNextPass = 1;
+        if ((g_SysWork.sysFlags & SysFlag_CutsceneActive) ||
+            g_SysWork.cutsceneBorderState != CutsceneBorderState_None)
+        {
+            s_frameBoth = 0;
+            s_frameP2   = 0;
+        }
         return;
     }
 
@@ -594,6 +962,12 @@ void Pc_Coop_Player2Pass(void)
     p1Pos    = g_SysWork.playerWork.player.position;
     p1Yaw    = g_SysWork.playerWork.player.rotation.vy;
     p1Weapon = g_SysWork.playerCombat.weaponAttack;
+
+    if (s_p1LastValid && Coop_Moved(&p1Pos, &s_p1LastPass, COOP_WARP))
+    {
+        s_placeNextPass = 1;
+        s_p1LastValid   = 0; /* nothing to take player 1 back to this frame */
+    }
 
     /* Classic camera controls only: the alternate camera modes steer Harry from
      * the mouse and the camera, both of which belong to player 1. */
@@ -634,8 +1008,25 @@ void Pc_Coop_Player2Pass(void)
     if (p2Weapon != p1Weapon)
         Gfx_PlayerHeldItemAttach((u8)p2Weapon);
 
+    p2Before = g_SysWork.playerWork.player.position;
+    body     = Coop_P2Model();
+    rig      = body != NULL && s_p2RigOk;
+
+    /* HB_BASE's rootYOffset seats the feet; the engine applies it inside the
+     * pose update, so the body's value holds only for this one. */
+    if (rig)
+    {
+        rootYSaved = ((u8*)FS_BUFFER_0)[0x13];
+        ((u8*)FS_BUFFER_0)[0x13] = (u8)s_p2RootY;
+    }
     Player_Update(&g_SysWork.playerWork.player, FS_BUFFER_0, g_SysWork.playerBoneCoords);
-    Coop_Leash(&p1Pos, p1Yaw);
+    if (rig)
+    {
+        ((u8*)FS_BUFFER_0)[0x13] = rootYSaved;
+        Coop_P2RigApply();
+    }
+    if (!s_dead[0] && !s_dead[1] && g_SysWork.playerWork.player.health > Q12(0.0f))
+        Coop_Leash(&p1Pos, p1Yaw);
 
     if (g_SysWork.playerWork.player.model.anim.flags & AnimFlag_Visible)
     {
@@ -644,7 +1035,7 @@ void Pc_Coop_Player2Pass(void)
         for (i = 0; i < HarryBone_Count; i++)
             g_SysWork.playerBoneCoords[i].flg = 0;
 
-        func_8003DA9C(Chara_Harry, g_SysWork.playerBoneCoords, 1, g_SysWork.playerWork.player.timer_C6, 0);
+        Coop_P2Draw(body);
         Chara_Flag8Clear(&g_SysWork.playerWork.player);
         Player_CombatUpdate(&g_SysWork.playerWork, g_SysWork.playerBoneCoords);
         func_8008A3AC(&g_SysWork.playerWork.player);
@@ -655,6 +1046,16 @@ void Pc_Coop_Player2Pass(void)
     Coop_SwapPad();
     Coop_SwapAll();
     s_p2Live = !s_dead[1];
+
+    /* A player who is down is left out of the framing: the other may roam
+     * until the respawn brings them back together. */
+    s_frameBoth = s_p2Live && !s_dead[0] && g_SysWork.playerWork.player.health > Q12(0.0f);
+    s_frameP2   = s_p2Live && !s_frameBoth && Coop_Other()->player.health > Q12(0.0f);
+    if (s_frameBoth)
+        Coop_ScreenLeash(&p2Before);
+    s_p1LastPass  = g_SysWork.playerWork.player.position;
+    s_p1LastValid = 1;
+    s_p2Pos       = Coop_Other()->player.position;
 
     if (p2Weapon != g_SysWork.playerCombat.weaponAttack)
         Gfx_PlayerHeldItemAttach((u8)g_SysWork.playerCombat.weaponAttack);

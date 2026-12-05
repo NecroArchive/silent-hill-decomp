@@ -72,6 +72,16 @@ void Pc_PlayAs_ApplySkinVisibility(void);
  * warm reset's SysWork_Clear. */
 void Pc_PlayAs_PlayerAnimTick(void);
 
+/* Local co-op's player 2 body. CharaIdByName: built-in roster names only,
+ * Chara_Harry when unknown. RigFor: charaId's static bind offsets (bones with
+ * outHas set) and the rootYOffset that seats its feet under Harry's root
+ * motion; 0 when it cannot be read. HideProps hides charaId's Play As props on
+ * a loaded s_CharaModel and returns the prior hidden bits for RestoreProps. */
+int                Pc_PlayAs_CharaIdByName(const char* name);
+int                Pc_PlayAs_RigFor(int charaId, int outT[18][3], unsigned char outHas[18], int* outRootY);
+unsigned long long Pc_PlayAs_HideProps(void* charaModel, int charaId);
+void               Pc_PlayAs_RestoreProps(void* charaModel, unsigned long long saved);
+
 #ifdef __cplusplus
 }
 #endif

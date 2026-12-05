@@ -85,6 +85,11 @@ static void Pc_ControlStyleApply(int style)
 
 void Pc_ControlStyleSet(int style)
 {
+    extern int Pc_Coop_TwoPlayers(void);
+
+    /* Two players share the game's own camera; the choice is kept for 1. */
+    if (Pc_Coop_TwoPlayers())
+        return;
     if (style < 0 || style >= Pc_ControlStyleCount())
         style = ControlStyle_Classic;
 
@@ -95,9 +100,19 @@ void Pc_ControlStyleSet(int style)
     PcConfig_SaveKeyValue("control_style", Pc_ControlStyleId(style));
 }
 
+/* Local co-op switching the camera without touching the saved choice. */
+void Pc_ControlStyleForce(int style)
+{
+    Pc_ControlStyleApply(style);
+}
+
 void Pc_ControlStyleCycle(void)
 {
-    const int next = (g_ControlStyle + 1) % Pc_ControlStyleCount();
+    extern int Pc_Coop_TwoPlayers(void);
+    const int  next = (g_ControlStyle + 1) % Pc_ControlStyleCount();
+
+    if (Pc_Coop_TwoPlayers())
+        return;
 
     Pc_ControlStyleSet(next);
     SH_DBG_ECHO("[CTRLSTYLE] Change Camera -> %s", Pc_ControlStyleId(next));

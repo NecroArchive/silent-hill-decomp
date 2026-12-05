@@ -335,6 +335,7 @@ s_PcConfig g_PcConfig = {
     .uncensored     = 0, /* 0=retail Mumblers (default); 1=restore Grey Children on EUR/JPN (matches US) */
     .pcPortCredits  = 1, /* 1=append the PC Port Credits block to the staff roll; 0=vanilla roll */
     .playerCharacter = "harry", /* play as: harry|lisa|cybil|kaufmann|dahlia|... (also - / = in K view) */
+    .player2Character = "cybil", /* local co-op player 2's body, same names */
     .femaleVoicePitch = 140, /* voiced cries; breath caps at 118 of its own. 0 = off */
     .discordRichPresence = 1,  /* show current area on the player's Discord profile (needs a discord_app_id) */
     .discordAppId        = "", /* project's Discord application id; empty = compiled-in default / off */
@@ -1178,6 +1179,11 @@ void PcConfig_Load(const char* path)
         else if (strcmp(key, "pc_port_credits") == 0)
         {
             g_PcConfig.pcPortCredits = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "player2_character") == 0)
+        {
+            strncpy(g_PcConfig.player2Character, value, sizeof(g_PcConfig.player2Character) - 1);
+            g_PcConfig.player2Character[sizeof(g_PcConfig.player2Character) - 1] = 0;
         }
         else if (strcmp(key, "player_character") == 0)
         {

@@ -569,6 +569,11 @@ typedef struct {
      * the keyframe viewer is on, or the console PLAYAS command. */
     char playerCharacter[48];
 
+    /* Local co-op (Arcade1Up): the stock body player 2 wears, by the same names
+     * as player_character (config key: player2_character, default cybil).
+     * harry, or a name the roster does not know, draws Harry. */
+    char player2Character[48];
+
     /* Raise the pitch of Harry's OWN VOICE sound effects — his hurt cries,
      * death screams, landing grunt and low-HP breathing — while playing as one
      * of the female characters, so the voice matches the body. Playback-rate
