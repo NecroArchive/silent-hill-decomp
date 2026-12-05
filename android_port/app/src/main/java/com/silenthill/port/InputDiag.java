@@ -37,8 +37,8 @@ import java.util.List;
  * (SDLActivity.handleKeyEvent). So the raw view has to be captured here, before
  * SDL sees it. pc_input_diag.c records SDL's side of the same events.
  *
- * Written to input_diag.log in the data root and shown on screen. On unless
- * config.cfg says input_diag = 0.
+ * Written to input_diag.log in the data root and shown on screen. Off unless
+ * config.cfg says input_diag = 1: the cabinet's panel map is known now.
  */
 final class InputDiag implements InputManager.InputDeviceListener {
 
@@ -59,7 +59,7 @@ final class InputDiag implements InputManager.InputDeviceListener {
 
     static boolean enabled(File root) {
         String v = AppUpdate.readKey(new File(root, "config.cfg"), CONFIG_KEY);
-        return v == null || !v.trim().equals("0");
+        return v != null && v.trim().equals("1");
     }
 
     /** Null when input_diag is off. Call before SDL starts; attach() after. */
@@ -259,7 +259,7 @@ final class InputDiag implements InputManager.InputDeviceListener {
 
     private void refresh() {
         if (overlay == null) return;
-        StringBuilder sb = new StringBuilder("INPUT DIAGNOSTICS  (input_diag = 0 in config.cfg hides this)\n");
+        StringBuilder sb = new StringBuilder("INPUT DIAGNOSTICS  (input_diag = 1 in config.cfg shows this)\n");
         for (int id : InputDevice.getDeviceIds()) {
             InputDevice d = InputDevice.getDevice(id);
             if (d == null || d.isVirtual()) continue;
