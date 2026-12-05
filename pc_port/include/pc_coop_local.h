@@ -13,6 +13,12 @@ void Pc_Coop_Player2Pass(void);
 /* Player 2's death animation finished: bring it back instead of a game over. */
 void Pc_Coop_P2Died(void);
 
+/* Around one monster's AI update: swaps player 2 in as "the player" when that
+ * monster is after player 2, and returns whether it did; hand that to
+ * Pc_Coop_NpcEnd. */
+int  Pc_Coop_NpcBegin(int npcIdx);
+void Pc_Coop_NpcEnd(int swapped);
+
 /* 1 once player 2 has joined. */
 int Pc_Coop_Active(void);
 

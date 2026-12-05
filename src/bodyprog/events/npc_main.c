@@ -27,6 +27,7 @@ extern int g_DebugAnimKfView;
 extern int g_DebugViewNpcSlot;
 void Pc_KeyframeViewerPoseNpc(s_AnmHeader* anmHdr, GsCOORDINATE2* boneCoords);
 #include "pc_pick.h"
+#include "pc_coop_local.h"
 #endif
 
 void Savegame_EnemyStateUpdate(s_SubCharacter* chara) // 0x80037DC4
@@ -891,6 +892,11 @@ void Game_NpcUpdate(void) // 0x80038354
             else
 #endif
             {
+#ifdef SH_PC_PORT
+                /* Local co-op: the AI reads and damages "the player", so a
+                 * monster nearer player 2 runs with player 2 swapped in. */
+                const int coopSwapped = Pc_Coop_NpcBegin((int)(npc - g_SysWork.npcs));
+#endif
                 g_MapOverlayHdr.charaUpdateFuncs[npc->model.charaId](npc, g_CharaModelAnimsData[animDataInfoIdx].activeAnmHdr, boneCoords);
 #ifdef SH_PC_PORT
                 /* Randomizer enemy-HP scale: the AI update above sets an enemy's
@@ -904,6 +910,9 @@ void Game_NpcUpdate(void) // 0x80038354
                 Collision_FlagsUpdate();
                 func_80037E78(npc);
                 func_8008A3AC(npc);
+#ifdef SH_PC_PORT
+                Pc_Coop_NpcEnd(coopSwapped);
+#endif
             }
 
             if (npc->model.anim.flags & AnimFlag_Visible)

@@ -13720,8 +13720,10 @@ extern s8  g_Player_WeaponAttack;
 
 #define PC_SWAP_ENTRY(v) { &(v), sizeof(v) }
 static const struct { void* p; size_t n; } s_PcPlayerSwapList[] = {
-    PC_SWAP_ENTRY(g_SysWork.playerCombat),
+    /* First, so the saved copy starts with player 2's s_PlayerWork, aligned
+     * (Pc_Coop reads its position from there). */
     PC_SWAP_ENTRY(g_SysWork.playerWork),
+    PC_SWAP_ENTRY(g_SysWork.playerCombat),
     PC_SWAP_ENTRY(g_SysWork.playerBoneCoords),
     PC_SWAP_ENTRY(g_SysWork.targetNpcIdx),
     PC_SWAP_ENTRY(D_800C44F0),

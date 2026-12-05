@@ -47,6 +47,8 @@ static int              s_dead;
 static q19_12           s_deadTime;
 static s8               s_lastMapIdx = -1;
 static u16              s_prevStartHeld;
+static int              s_p2Live;         /* player 2 took its turn this frame and is alive */
+static u8               s_npcTargetsP2[NPC_COUNT_MAX];
 
 static void Coop_PadUpdate(void)
 {
@@ -134,6 +136,7 @@ void Pc_Coop_Player2Pass(void)
     int     savedThirdPerson, savedFps, savedControl2d, savedMovementOriginal;
     u16     startHeld;
 
+    s_p2Live = 0;
     if (g_SysWork.sysFlags & SysFlag_DemoActive)
         return;
 
@@ -239,6 +242,7 @@ void Pc_Coop_Player2Pass(void)
     g_PcCoopP2Pass = 0;
     Coop_SwapPad();
     Pc_PlayerControl_SwapState(s_p2State);
+    s_p2Live = !s_dead;
 
     g_DebugThirdPersonCam       = savedThirdPerson;
     g_PcFpsCam                  = savedFps;
@@ -253,4 +257,57 @@ void Pc_Coop_Player2Pass(void)
         for (i = 0; i < HarryBone_Count; i++)
             g_SysWork.playerBoneCoords[i].flg = 0;
     }
+}
+
+static s64 Coop_DistSq(const VECTOR3* a, const VECTOR3* b)
+{
+    s64 dx = a->vx - b->vx;
+    s64 dz = a->vz - b->vz;
+
+    return dx * dx + dz * dz;
+}
+
+/* Each monster keeps the player it is after until the other one is clearly
+ * nearer (under 0.7x the distance), so one standing between the two does not
+ * flip targets every frame and abandon an attack halfway. */
+int Pc_Coop_NpcBegin(int npcIdx)
+{
+    const s_SubCharacter* npc;
+    const s_PlayerWork*   p2;
+    s64                   d1, d2;
+    int                   wantP2;
+
+    if (!s_p2Live || npcIdx < 0 || npcIdx >= NPC_COUNT_MAX)
+    {
+        if (npcIdx >= 0 && npcIdx < NPC_COUNT_MAX)
+            s_npcTargetsP2[npcIdx] = 0;
+        return 0;
+    }
+
+    npc = &g_SysWork.npcs[npcIdx];
+    p2  = (const s_PlayerWork*)s_p2State;
+    d1  = Coop_DistSq(&npc->position, &g_SysWork.playerWork.player.position);
+    d2  = Coop_DistSq(&npc->position, &p2->player.position);
+
+    if (p2->player.health <= Q12(0.0f))
+        wantP2 = 0;
+    else if (g_SysWork.playerWork.player.health <= Q12(0.0f))
+        wantP2 = 1;
+    else if (s_npcTargetsP2[npcIdx])
+        wantP2 = !(d1 * 100 < d2 * 49);
+    else
+        wantP2 = d2 * 100 < d1 * 49;
+
+    s_npcTargetsP2[npcIdx] = (u8)wantP2;
+    if (!wantP2)
+        return 0;
+
+    Pc_PlayerControl_SwapState(s_p2State);
+    return 1;
+}
+
+void Pc_Coop_NpcEnd(int swapped)
+{
+    if (swapped)
+        Pc_PlayerControl_SwapState(s_p2State);
 }
