@@ -256,7 +256,7 @@ the browser). Ray tracing is Windows only.
 
 ## 9. Ray-traced reflections
 
-With ray-traced reflections on (the RTX presets in the launcher, or `rt_reflections = 1`),
+With ray-traced reflections on (the RT presets in the launcher, or `rt_reflections = 1`),
 a surface with a roughness map mirrors its surroundings by it:
 
 - sharper and stronger the lower its roughness, and nothing above about 0.8;
@@ -273,11 +273,10 @@ From first to last:
 
 1. A piece of yours in `gamedata/load/`.
 2. A whole-texture or palette-row replacement of yours.
-3. The port's own included texture, when **Load included HiRes textures** is set to
-   *After Tex. Pack*.
+3. The port's own included texture, while **Load Built-in Materials** is on (the
+   default).
 4. An installed texture pack.
-5. The port's own included texture, on the default *Before Tex. Pack* setting.
-6. The disc's art.
+5. The disc's art.
 
 So a file of yours in `gamedata/load/` over the same texture always shows, whatever the
 port ships or a pack holds. The included textures are in `gamedata/hires.dat` and can be turned off with

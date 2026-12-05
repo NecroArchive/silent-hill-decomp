@@ -95,7 +95,7 @@ s_PcConfig g_PcConfig = {
     .flashlightMode = 0, /* 0=Classic (PSX), 1=Classic+Shadows, 2=Modern, 3=Modern+Shadows */
     .perPixelFlashlight = 0, /* DERIVED from flashlightMode */
     .flashlightShadows  = 1, /* per-pixel flashlight casts real-time shadows (on by default; only visible when perPixelFlashlight is on) */
-    .fogStrength          = 1.10f, /* PSX-matched density; lower reveals more of the widened draw distance */
+    .fogStrength          = 1.00f, /* the game's own fog; lower reveals more of the widened draw distance */
     .flashlightIntensity  = 1.20f, /* per-pixel flashlight cone brightness scale, 0..6 */
     .flashlightSize       = 3.00f, /* per-pixel flashlight cone coverage multiplier */
     .flashlightIntensityFps = 2.10f, /* FPS-mode brightness (head-mounted) */
@@ -136,6 +136,7 @@ s_PcConfig g_PcConfig = {
     .crosshairSize       = 100.0f,
     .crosshairFpsAimOnly = 0, /* FPS crosshair: 0 = always shown, 1 = only while aiming */
     .crosshairHideMelee  = 0, /* 1 = no crosshair unless a gun is equipped */
+    .cutsceneLetterbox   = 1,
     .autoReload          = 2, /* 0 = reload button only, 1 = after a dry fire, 2 = original (also on aim) */
     .ragdoll             = 0,
     .textSize            = 100.0f,
@@ -166,6 +167,9 @@ s_PcConfig g_PcConfig = {
     .minimap                 = 0, /* minimap overlay off by default */
     .anisoLevel              = 8,
     .shadowMapSize           = 1024,
+    .volFog                  = 0,
+    .volFogDensity           = 1.0f,
+    .rayTracing              = 0,
     .rtShadows               = 0,
     .rtReflections           = 0,
     .rtAo                    = 0,
@@ -469,6 +473,7 @@ static const struct { const char* key; size_t off; } s_GlobalBinds[] = {
 #endif
 
 static int s_sawSimpleMode;  /* the config names simple_mode */
+static int s_sawRayTracing;  /* the config names ray_tracing */
 static int s_simpleOffered;  /* simple_offered: the presets offer has been shown */
 static void PcConfig_SimpleNewPlayer(void);
 
@@ -581,6 +586,39 @@ const s_PcConfig* PcConfig_Defaults(void)
     return &s_PcConfigDefaults;
 }
 
+/* Trees whose build does not generate the template (other build systems) keep
+ * the old behaviour: no file, defaults, nothing saved. */
+#if defined(__has_include)
+#if __has_include("sh_config_default.inc")
+static const unsigned char s_PcConfigTemplate[] = {
+#include "sh_config_default.inc"
+};
+#define PC_HAVE_CONFIG_TEMPLATE 1
+#endif
+#endif
+
+/* Every save edits the existing file line by line, so with no file nothing
+ * the player changes in game is kept. The launcher writes this same template
+ * when it finds none; a start without the launcher has to do it here. */
+static int PcConfig_WriteTemplate(const char* path)
+{
+#ifdef PC_HAVE_CONFIG_TEMPLATE
+    FILE* out = fopen(path, "wb");
+    int   ok;
+
+    if (!out)
+        return 0;
+    ok = fwrite(s_PcConfigTemplate, 1, sizeof(s_PcConfigTemplate), out) == sizeof(s_PcConfigTemplate);
+    fclose(out);
+    if (!ok)
+        remove(path);
+    return ok;
+#else
+    (void)path;
+    return 0;
+#endif
+}
+
 void PcConfig_Load(const char* path)
 {
     /* g_PcConfig still holds the static initializer here — capture it. */
@@ -592,6 +630,8 @@ void PcConfig_Load(const char* path)
     }
 
     FILE* f = fopen(path, "r");
+    if (!f && !PC_SIMPLE_IN_GAME_ONLY && PcConfig_WriteTemplate(path))
+        f = fopen(path, "r");
     if (!f)
     {
         /* The very first start: nothing to save into yet (the saves find no
@@ -1281,6 +1321,10 @@ void PcConfig_Load(const char* path)
         {
             g_PcConfig.crosshairHideMelee = (atoi(value) != 0);
         }
+        else if (strcmp(key, "cutscene_letterbox") == 0)
+        {
+            g_PcConfig.cutsceneLetterbox = (atoi(value) != 0);
+        }
         else if (strcmp(key, "auto_reload") == 0)
         {
             int v = atoi(value);
@@ -1557,6 +1601,20 @@ else if (strcmp(key, "enable_plugins") == 0)
         {
             int v = atoi(value);
             g_PcConfig.shadowMapSize = (v < 256) ? 256 : ((v > PC_SHADOW_MAP_MAX) ? PC_SHADOW_MAP_MAX : v);
+        }
+        else if (strcmp(key, "vol_fog") == 0)
+        {
+            g_PcConfig.volFog = atoi(value) ? 1 : 0;
+        }
+        else if (strcmp(key, "vol_fog_density") == 0)
+        {
+            float v = (float)atof(value);
+            g_PcConfig.volFogDensity = (v < 0.1f) ? 0.1f : ((v > 3.0f) ? 3.0f : v);
+        }
+        else if (strcmp(key, "ray_tracing") == 0)
+        {
+            g_PcConfig.rayTracing = atoi(value) ? 1 : 0;
+            s_sawRayTracing       = 1;
         }
         else if (strcmp(key, "rt_shadows") == 0)
         {
@@ -2010,6 +2068,18 @@ else if (strcmp(key, "enable_plugins") == 0)
             }
         }
 
+        /* v10: fog_strength 1.10 -> 1.00. Side-by-side shots against
+         * DuckStation (issue #223) matched at 1.00, the fog the game computes,
+         * unscaled; 1.10 hid what the console still shows at the fog's edge. */
+        if (g_PcConfig.configVersion < 10 &&
+            g_PcConfig.fogStrength > 1.095f && g_PcConfig.fogStrength < 1.105f)
+        {
+            extern float g_PsyX_FogStrength;
+            g_PcConfig.fogStrength = 1.00f;
+            g_PsyX_FogStrength     = 1.00f;
+            PcConfig_SaveKeyValue("fog_strength", "1.00");
+        }
+
         /* v9: culling on by default (disable_culling 1 -> 0). It only drops what
          * lies outside the picture, and the draw calls it saves are the biggest
          * frame-rate win on an Xbox One, a phone or a weak PC. */
@@ -2027,6 +2097,14 @@ else if (strcmp(key, "enable_plugins") == 0)
         g_PcConfig.configVersion = PC_CONFIG_VERSION;
         snprintf(vbuf, sizeof(vbuf), "%d", g_PcConfig.configVersion);
         PcConfig_SaveKeyValue("config_version", vbuf);
+    }
+
+    /* Before ray_tracing existed, an effect being on was ray tracing being on;
+     * a launcher of that time still writes only the effects. */
+    if (!s_sawRayTracing && (g_PcConfig.rtShadows || g_PcConfig.rtReflections || g_PcConfig.rtAo || g_PcConfig.rtGi))
+    {
+        g_PcConfig.rayTracing = 1;
+        PcConfig_SaveKeyValue("ray_tracing", "1");
     }
 
     /* Asked on every start until it has been shown once, so quitting before
@@ -2079,14 +2157,14 @@ static void PcConfig_SimpleNewPlayer(void)
 /* hero: -1 = the preset leaves Hero Light alone. */
 /* rt: 0 = no ray tracing, else its level, with rtHalf, rtRays (shadow), rtAoRays
  * and rtGi (bounce rays, 0 = no bounce light). */
-typedef struct { int native, vsync, fps, filter, msaa, pgxp, flash, shadow, decals, town, preload, pplight, charaPp, hero, rt, rtHalf, rtRays, rtAoRays, rtGi; float fog; } SimplePreset;
+typedef struct { int native, vsync, fps, filter, msaa, pgxp, flash, shadow, decals, town, preload, pplight, charaPp, hero, rt, rtHalf, rtRays, rtAoRays, rtGi, volFog; float fog; } SimplePreset;
 
 static void PcConfig_SimplePresetValues(int p, SimplePreset* v)
 {
     const s_PcConfig* d = &s_PcConfigDefaults;
-    /* An RTX preset is one of the ordinary ones with ray tracing on: half
+    /* An RT preset is one of the ordinary ones with ray tracing on: half
      * size and few rays on Normal, the full picture above it. */
-    const int rt = (p == PC_SIMPLE_RTX_NORMAL) ? 1 : ((p == PC_SIMPLE_RTX_HIGH) ? 2 : ((p == PC_SIMPLE_RTX) ? 3 : 0));
+    const int rt = (p == PC_SIMPLE_RT_NORMAL) ? 1 : ((p == PC_SIMPLE_RT_HIGH) ? 2 : ((p == PC_SIMPLE_RT_ULTRA) ? 3 : 0));
     /* Bounce light from High up: it costs about as much again as the
      * occlusion, and Normal traces at half size to save exactly that. */
     static const struct { int half, rays, aoRays, gi; } rtq[4] = { { 0, 4, 4, 0 }, { 1, 2, 3, 0 }, { 0, 4, 4, 2 }, { 0, 8, 8, 4 } };
@@ -2106,6 +2184,8 @@ static void PcConfig_SimplePresetValues(int p, SimplePreset* v)
     v->pplight = (p >= PC_SIMPLE_NORMAL);
     v->charaPp = (p >= PC_SIMPLE_NORMAL);
     v->hero    = (p >= PC_SIMPLE_HIGH) ? 2 : -1;
+    /* Volumetric fog from High up. */
+    v->volFog  = (p >= PC_SIMPLE_HIGH);
 
     /* The whole map loaded up front: every preset where there is the memory
      * for it; on a phone or in a browser only from Normal up. */
@@ -2182,7 +2262,8 @@ void PcConfig_SimpleAfterVideo(void)
 
 int PcConfig_SimplePresetDetect(void)
 {
-    int p;
+    const int rt = g_PcConfig.rayTracing != 0;
+    int       p;
 
     /* The post effect, the tone map, the render scale and culling are the
      * player's to set under any preset. */
@@ -2200,9 +2281,10 @@ int PcConfig_SimplePresetDetect(void)
             g_PcConfig.fogStrength > v.fog + 0.005f || g_PcConfig.fogStrength < v.fog - 0.005f ||
             (v.town && (!g_PcConfig.worldVisibility || !g_PcConfig.wholeMapExteriors)) ||
             (g_PcConfig.perPixelLighting != 0) != v.pplight || (g_PcConfig.charaPerPixelLight != 0) != v.charaPp ||
+            (g_PcConfig.volFog != 0) != v.volFog ||
             (v.hero >= 0 && g_PcConfig.heroLight != v.hero) ||
-            (g_PcConfig.rtShadows != 0) != (v.rt != 0) || (g_PcConfig.rtReflections != 0) != (v.rt != 0) ||
-            (g_PcConfig.rtAo != 0) != (v.rt != 0) || (g_PcConfig.rtGi != 0) != (v.rtGi != 0))
+            (rt && g_PcConfig.rtShadows) != (v.rt != 0) || (rt && g_PcConfig.rtReflections) != (v.rt != 0) ||
+            (rt && g_PcConfig.rtAo) != (v.rt != 0) || (rt && g_PcConfig.rtGi) != (v.rtGi != 0))
         {
             continue;
         }
@@ -2264,6 +2346,8 @@ void PcConfig_SimplePresetApply(int p)
     g_PcConfig.flashlightShadows  = (v.flash == 1 || v.flash == 3);
     g_PcConfig.shadowMapSize      = v.shadow;
     g_PcConfig.bulletDecals       = v.decals;
+    g_PcConfig.volFog             = v.volFog;
+    g_PcConfig.rayTracing         = (v.rt != 0);
     g_PcConfig.rtShadows          = (v.rt != 0);
     g_PcConfig.rtReflections      = (v.rt != 0);
     g_PcConfig.rtAo               = (v.rt != 0);
@@ -2318,6 +2402,8 @@ void PcConfig_SimplePresetApply(int p)
     PRESET_KEY("flashlight_shadows",   g_PcConfig.flashlightShadows);
     PRESET_KEY("shadow_resolution",    g_PcConfig.shadowMapSize);
     PRESET_KEY("bullet_decals",        g_PcConfig.bulletDecals);
+    PRESET_KEY("vol_fog",              g_PcConfig.volFog);
+    PRESET_KEY("ray_tracing",          g_PcConfig.rayTracing);
     PRESET_KEY("rt_shadows",           g_PcConfig.rtShadows);
     PRESET_KEY("rt_reflections",       g_PcConfig.rtReflections);
     PRESET_KEY("rt_ao",                g_PcConfig.rtAo);
@@ -2589,6 +2675,12 @@ void PcConfig_SaveBindLines(const char* const* lines, int count)
     }
     fclose(f);
     PcConfig_FreeLines(buf, n);
+}
+
+void PcConfig_LetterboxToggle(void)
+{
+    g_PcConfig.cutsceneLetterbox = !g_PcConfig.cutsceneLetterbox;
+    PcConfig_SaveKeyValue("cutscene_letterbox", g_PcConfig.cutsceneLetterbox ? "1" : "0");
 }
 
 void PcConfig_SaveKeyValue(const char* cfgKey, const char* cfgValue)

@@ -40,7 +40,9 @@
 - **No Randomizer.** Its Lua scripting layer needs `system()`, which the iOS SDK forbids.
 - **Sideload only.** The app is unsigned. With a free Apple ID it has to be re-signed every 7 days.
 
-Everything else that's known is on the [issues page](https://github.com/SlickAmogus/silent-hill-decomp/issues).
+Everything else that's known is tracked on the [issues page](https://github.com/SlickAmogus/sh1pc/issues).
+
+<!-- Screenshots go here -->
 
 ## Short Instructions
 
