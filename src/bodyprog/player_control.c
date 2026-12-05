@@ -11,6 +11,7 @@
 #include <setjmp.h>
 #include <math.h>
 #include "sh_log.h"
+#include "pc_coop_local.h"
 
 /* Each of these is called earlier in this file than it is defined. Without a
  * prototype the call creates an implicit `int f()` declaration that then
@@ -298,6 +299,16 @@ s32 g_Player_WallRayHitDist, g_Player_WallRayAngleDelta, g_Player_WallRayGroundH
  * slow-to-normal walk ramp has to finish well before the sprint radius or a
  * normal walk is unreachable (light push = slow walk, more = sprint). */
 static int s_pcShimMoving;
+
+/* Per-player state hoisted out of function scope so local co-op can swap it
+ * with player 2 (Pc_PlayerControl_SwapState). */
+static s16     s_pcPlayerPrevRotY  = 0;
+static int     s_pcPlayerPrevValid = 0;
+static q19_12  s_afkFrac           = 0;
+static int     s_moveFwdShiftAccum = 0;
+static int     s_stepTapShiftAccum = 0;
+static int     s_attackShiftAccum  = 0;
+static VECTOR3 D_800C44E0;
 
 #define PC_STICK_SHIM_DEADZONE 24
 /* Many pads stop short of the rim (worn Xbox sticks read ~85% straight
@@ -1822,44 +1833,45 @@ void Player_AnimUpdate(s_SubCharacter* player, s_PlayerExtra* extra, s_AnmHeader
  * here legitimately runs that long. Both counters are watched because the
  * damage family exits on the upper-body anim and the release family on the
  * body anim. Keyframe-based, so 30 and 240 fps behave identically. */
+static s32    s_rsPrevState   = -1;
+static s32    s_rsPrevBodyKf  = -1;
+static s32    s_rsPrevUpperKf = -1;
+static q19_12 s_rsStillTime   = 0;
+static q19_12 s_rsStateTime   = 0;
+
 static bool Pc_ReactionStateStuck(s32 state, s32 bodyKf, s32 upperKf)
 {
-    static s32    s_prevState   = -1;
-    static s32    s_prevBodyKf  = -1;
-    static s32    s_prevUpperKf = -1;
-    static q19_12 s_stillTime   = 0;
-    static q19_12 s_stateTime   = 0;
 
-    if (state != s_prevState)
+    if (state != s_rsPrevState)
     {
-        s_stateTime = 0;
-        s_stillTime = 0;
+        s_rsStateTime = 0;
+        s_rsStillTime = 0;
     }
-    else if (bodyKf != s_prevBodyKf || upperKf != s_prevUpperKf)
+    else if (bodyKf != s_rsPrevBodyKf || upperKf != s_rsPrevUpperKf)
     {
-        s_stillTime = 0;
+        s_rsStillTime = 0;
     }
     else
     {
-        s_stillTime += g_DeltaTime;
+        s_rsStillTime += g_DeltaTime;
     }
-    s_stateTime += g_DeltaTime;
+    s_rsStateTime += g_DeltaTime;
 
-    s_prevState   = state;
-    s_prevBodyKf  = bodyKf;
-    s_prevUpperKf = upperKf;
+    s_rsPrevState   = state;
+    s_rsPrevBodyKf  = bodyKf;
+    s_rsPrevUpperKf = upperKf;
 
-    if (s_stillTime <= Q12(1.0f) && s_stateTime <= Q12(10.0f))
+    if (s_rsStillTime <= Q12(1.0f) && s_rsStateTime <= Q12(10.0f))
     {
         return false;
     }
 
     SH_DBG("[GRABGUARD] state %d anim stopped short of its end keyframe (kf %d/%d still %dms, in state %dms) - force-exiting",
-           state, bodyKf, upperKf, (s_stillTime * 1000) >> Q12_SHIFT, (s_stateTime * 1000) >> Q12_SHIFT);
+           state, bodyKf, upperKf, (s_rsStillTime * 1000) >> Q12_SHIFT, (s_rsStateTime * 1000) >> Q12_SHIFT);
 
-    s_prevState = -1;
-    s_stillTime = 0;
-    s_stateTime = 0;
+    s_rsPrevState = -1;
+    s_rsStillTime = 0;
+    s_rsStateTime = 0;
     return true;
 }
 #endif
@@ -1966,18 +1978,24 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
         func_8004C564(g_SysWork.playerCombat.weaponAttack, (playerProps.gasWeaponPowerTimer != 0) ? 4 : 2);
     }
 
-    g_SavegamePtr->healthSaturation -= g_DeltaTime;
-    g_SavegamePtr->healthSaturation = CLAMP(g_SavegamePtr->healthSaturation, Q12(0.0f), Q12(300.0f));
-
-    if (g_SavegamePtr->healthSaturation != Q12(0.0f))
+#ifdef SH_PC_PORT
+    /* Shared savegame state and a map hook keyed to player 1: not player 2's. */
+    if (!g_PcCoopP2Pass)
+#endif
     {
-        g_SysWork.playerWork.player.health += g_DeltaTime;
-        g_SysWork.playerWork.player.health  = CLAMP(g_SysWork.playerWork.player.health, Q12(0.0f), Q12(100.0f));
-    }
+        g_SavegamePtr->healthSaturation -= g_DeltaTime;
+        g_SavegamePtr->healthSaturation = CLAMP(g_SavegamePtr->healthSaturation, Q12(0.0f), Q12(300.0f));
 
-    if (g_SavegamePtr->mapIdx == MapIdx_MAP2_S00)
-    {
-        g_MapOverlayHdr.func_108();
+        if (g_SavegamePtr->healthSaturation != Q12(0.0f))
+        {
+            g_SysWork.playerWork.player.health += g_DeltaTime;
+            g_SysWork.playerWork.player.health  = CLAMP(g_SysWork.playerWork.player.health, Q12(0.0f), Q12(100.0f));
+        }
+
+        if (g_SavegamePtr->mapIdx == MapIdx_MAP2_S00)
+        {
+            g_MapOverlayHdr.func_108();
+        }
     }
 
 #ifdef SH_PC_PORT
@@ -3741,6 +3759,11 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                     if (player->health <= Q12(0.0f) && player->properties.player.afkTimer <= Q12(0.0f))
                     {
                         g_MapOverlayHdr.playerAnimLock();
+#ifdef SH_PC_PORT
+                        if (g_PcCoopP2Pass)
+                            Pc_Coop_P2Died();
+                        else
+#endif
                         SysWork_StateSetNext(SysState_GameOver);
 
                         player->health                                                         = Q12(100.0f);
@@ -3834,6 +3857,11 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
                     {
                         g_MapOverlayHdr.playerAnimLock();
 
+#ifdef SH_PC_PORT
+                        if (g_PcCoopP2Pass)
+                            Pc_Coop_P2Died();
+                        else
+#endif
                         SysWork_StateSetNext(SysState_GameOver);
 
                         player->health                                                         = Q12(100.0f);
@@ -4443,6 +4471,11 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
             {
                 g_MapOverlayHdr.playerAnimLock();
 
+#ifdef SH_PC_PORT
+                if (g_PcCoopP2Pass)
+                    Pc_Coop_P2Died();
+                else
+#endif
                 SysWork_StateSetNext(SysState_GameOver);
 
                 func_8007E9C4();
@@ -4551,6 +4584,11 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
 
                 g_MapOverlayHdr.playerAnimLock();
 
+#ifdef SH_PC_PORT
+                if (g_PcCoopP2Pass)
+                    Pc_Coop_P2Died();
+                else
+#endif
                 SysWork_StateSetNext(SysState_GameOver);
 
                 func_8007E9C4();
@@ -4597,6 +4635,11 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
             {
                 g_MapOverlayHdr.playerAnimLock();
 
+#ifdef SH_PC_PORT
+                if (g_PcCoopP2Pass)
+                    Pc_Coop_P2Died();
+                else
+#endif
                 SysWork_StateSetNext(SysState_GameOver);
 
                 func_8007E9C4();
@@ -4785,8 +4828,6 @@ void Player_LogicUpdate(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINA
      * complaint). Track previous-frame rotation per-player and recompute
      * rotationSpeed.vy from the actual frame-to-frame delta. */
     {
-        static s16 s_pcPlayerPrevRotY = 0;
-        static int s_pcPlayerPrevValid = 0;
         if (s_pcPlayerPrevValid && g_DeltaTime != 0) {
             s32 dRot = (s32)(s16)(player->rotation.vy - s_pcPlayerPrevRotY);
             player->rotationSpeed.vy = (s16)((dRot << 8) / g_DeltaTime);
@@ -5247,6 +5288,9 @@ static void Pc_FreeAimGunUpperBody(s_SubCharacter* player, s_PlayerExtra* extra,
                     Items_AmmoReloadCalculation(&cur, &tot, g_SysWork.playerCombat.weaponAttack);
                     g_SysWork.playerCombat.currentWeaponAmmo = cur;
                     g_SysWork.playerCombat.totalWeaponAmmo   = tot;
+#ifdef SH_PC_PORT
+                    if (!g_PcCoopP2Pass)
+#endif
                     for (i = 0; i < INV_ITEM_COUNT_MAX; i++)
                     {
                         if (g_SavegamePtr->items[i].id_0 == (g_SysWork.playerCombat.weaponAttack + InvItemId_KitchenKnife))
@@ -6350,7 +6394,6 @@ bool Player_UpperBodyMainUpdate(s_SubCharacter* player, s_PlayerExtra* extra) //
                  * duration in other states) and the trigger stays ~10s at any
                  * framerate. */
                 {
-                    static q19_12 s_afkFrac = 0;
 
                     if (player->properties.player.afkTimer == Q12(0.0f))
                     {
@@ -7390,6 +7433,9 @@ bool Player_UpperBodyMainUpdate(s_SubCharacter* player, s_PlayerExtra* extra) //
                     g_SysWork.playerCombat.currentWeaponAmmo = currentAmmoVar;
                     g_SysWork.playerCombat.totalWeaponAmmo   = totalAmmoVar;
 
+#ifdef SH_PC_PORT
+                    if (!g_PcCoopP2Pass)
+#endif
                     for (i = 0; i < INV_ITEM_COUNT_MAX; i++)
                     {
                         if (g_SavegamePtr->items[i].id_0 == (g_SysWork.playerCombat.weaponAttack + InvItemId_KitchenKnife))
@@ -7569,6 +7615,9 @@ void Player_CombatStateUpdate(s_SubCharacter* player, s_PlayerExtra* extra) // 0
 
                     if (g_SysWork.playerCombat.weaponAttack >= WEAPON_ATTACK(EquippedWeaponId_Handgun, AttackInputType_Tap))
                     {
+#ifdef SH_PC_PORT
+                        if (!g_PcCoopP2Pass)
+#endif
                         for (i = 0; i < INV_ITEM_COUNT_MAX; i++)
                         {
                             if (g_SavegamePtr->items[i].id_0 == (g_SysWork.playerCombat.weaponAttack + InvItemId_KitchenKnife))
@@ -10601,6 +10650,9 @@ void func_8007C0D8(s_SubCharacter* player, s_PlayerExtra* extra, GsCOORDINATE2* 
             sp40.vz = Q12(0.0f);
         }
 
+#ifdef SH_PC_PORT
+        if (!g_PcCoopP2Pass)
+#endif
         g_MapOverlayHdr.func_158(-sp40.vx, -sp40.vz);
     }
 
@@ -11608,9 +11660,11 @@ void Player_CombatUpdate(s_SubCharacter* player, GsCOORDINATE2* coord) // 0x8007
     VECTOR*               vec2; // Q19.12
     VECTOR*               vec3; // Q19.12
     s_Model*              model;
+#ifndef SH_PC_PORT
     static s32            __pad_bss_800C44D8[2];
     static VECTOR3        D_800C44E0;
     static s32            __pad_bss_800C44EC;
+#endif
 
     #define playerExtra  g_SysWork.playerWork.extra
     #define playerCombat g_SysWork.playerCombat
@@ -12695,7 +12749,6 @@ void Player_Controller(void) // 0x8007F32C
      * it once per 30 Hz tick (needs ~66 ms of genuine release). The current-input
      * OR below stays per frame, so forward held in ANY sub-frame keeps bit0 set.
      * Same throttle the attack shift register uses further down. */
-    static int s_moveFwdShiftAccum = 0;
     if (PC_Tick30HzReady(&s_moveFwdShiftAccum))
 #endif
     {
@@ -12709,7 +12762,6 @@ void Player_Controller(void) // 0x8007F32C
      * frame it lasts 6 frames however long that is: 100 ms at 60, 50 ms on a
      * 120 Hz phone, 25 ms at 240. That is the reported "sidestep plays for a
      * frame and stops", and why it is worse the faster the display runs. */
-    static int s_stepTapShiftAccum = 0;
     if (PC_Tick30HzReady(&s_stepTapShiftAccum))
 #endif
     {
@@ -12835,7 +12887,6 @@ void Player_Controller(void) // 0x8007F32C
          * tap=slash / hold=jab distinction from the PSX. Skipping the
          * shift on sub-tick PC frames leaves the existing values cached
          * for the gate at line ~4960 to see, matching PSX behavior. */
-        static int s_attackShiftAccum = 0;
         if (PC_Tick30HzReady(&s_attackShiftAccum))
 #endif
         {
@@ -13653,3 +13704,144 @@ s32 Math_MagnitudeShiftGet(s32 mag) // 0x800808F8
 INCLUDE_RODATA("bodyprog/nonmatchings/player_control", hack_D_8002A844_fix);
 
 #undef playerProps
+
+#ifdef SH_PC_PORT
+/* Local co-op (pc_coop_local.c) runs Player_Update a second time each frame for
+ * player 2. The update is wired to fixed addresses -- g_SysWork.playerWork,
+ * playerBoneCoords (compared by address in the anim and draw code), the
+ * g_Player_* block -- so player 2 cannot be a second struct handed in; its
+ * state is swapped into those very globals for the pass and back out after.
+ * Everything here is what one player's update reads back on a later frame.
+ * Left out on purpose, because the world owns them for both players: the
+ * equipped weapon (one anim bank and one held model), g_Player_DisableControl,
+ * g_Player_LastWeaponSelected, and the camera. */
+extern u32 D_800AF218;
+extern s8  g_Player_WeaponAttack;
+
+#define PC_SWAP_ENTRY(v) { &(v), sizeof(v) }
+static const struct { void* p; size_t n; } s_PcPlayerSwapList[] = {
+    PC_SWAP_ENTRY(g_SysWork.playerCombat),
+    PC_SWAP_ENTRY(g_SysWork.playerWork),
+    PC_SWAP_ENTRY(g_SysWork.playerBoneCoords),
+    PC_SWAP_ENTRY(g_SysWork.targetNpcIdx),
+    PC_SWAP_ENTRY(D_800C44F0),
+    PC_SWAP_ENTRY(g_TargetEnemyPosition),
+    PC_SWAP_ENTRY(D_800C454C),
+    PC_SWAP_ENTRY(D_800C4550),
+    PC_SWAP_ENTRY(D_800C4554),
+    PC_SWAP_ENTRY(D_800C4556),
+    PC_SWAP_ENTRY(g_Player_HasMoveInput),
+    PC_SWAP_ENTRY(g_Player_HasActionInput),
+    PC_SWAP_ENTRY(D_800C4560),
+    PC_SWAP_ENTRY(g_Player_IsDead),
+    PC_SWAP_ENTRY(g_Player_DisableDamage),
+    PC_SWAP_ENTRY(D_800C457C),
+    PC_SWAP_ENTRY(g_Player_IsAiming),
+    PC_SWAP_ENTRY(g_Player_IsSteppingLeftTap),
+    PC_SWAP_ENTRY(g_Player_IsSteppingRightTap),
+    PC_SWAP_ENTRY(g_Player_IsTurningLeft),
+    PC_SWAP_ENTRY(g_Player_IsTurningRight),
+    PC_SWAP_ENTRY(D_800C4588),
+    PC_SWAP_ENTRY(D_800C4590),
+    PC_SWAP_ENTRY(g_Player_IsSteppingLeftHold),
+    PC_SWAP_ENTRY(g_Player_IsSteppingRightHold),
+    PC_SWAP_ENTRY(D_800C45B0),
+    PC_SWAP_ENTRY(g_Player_IsHoldAttack),
+    PC_SWAP_ENTRY(g_Player_IsAttacking),
+    PC_SWAP_ENTRY(g_Player_IsShooting),
+    PC_SWAP_ENTRY(D_800C45C8),
+    PC_SWAP_ENTRY(g_Player_IsMovingForward),
+    PC_SWAP_ENTRY(D_800C45EC),
+    PC_SWAP_ENTRY(g_Player_IsMovingBackward),
+    PC_SWAP_ENTRY(g_Player_PrevPosition),
+    PC_SWAP_ENTRY(g_PcNativeDistAccrued),
+    PC_SWAP_ENTRY(g_Player_IsRunning),
+    PC_SWAP_ENTRY(g_Player_HeadingAngle),
+    PC_SWAP_ENTRY(D_800C4610),
+    PC_SWAP_ENTRY(g_Player_LastMoveStep),
+    PC_SWAP_ENTRY(g_Player_WallRayHitDist),
+    PC_SWAP_ENTRY(g_Player_WallRayAngleDelta),
+    PC_SWAP_ENTRY(g_Player_WallRayGroundHeight),
+    PC_SWAP_ENTRY(g_Player_GrabReleaseInputTimer),
+    PC_SWAP_ENTRY(g_Player_FlexRotationY),
+    PC_SWAP_ENTRY(g_Player_FlexRotationX),
+    PC_SWAP_ENTRY(g_Player_IsInWalkToRunTransition),
+    PC_SWAP_ENTRY(D_800AF216),
+    PC_SWAP_ENTRY(g_Player_RockDrill_DirectionAttack),
+    PC_SWAP_ENTRY(D_800AF218),
+    PC_SWAP_ENTRY(g_Player_TargetNpcIdx),
+    PC_SWAP_ENTRY(D_800AF220),
+    PC_SWAP_ENTRY(g_Player_AttackAnimIdx),
+    PC_SWAP_ENTRY(g_Player_MeleeAttackType),
+    PC_SWAP_ENTRY(g_Player_IsMultiTapAttack),
+    PC_SWAP_ENTRY(g_Player_WeaponAttack),
+    PC_SWAP_ENTRY(s_pcShimMoving),
+    PC_SWAP_ENTRY(s_walkRunBlendTime),
+    PC_SWAP_ENTRY(s_DiagLegWeight),
+    PC_SWAP_ENTRY(s_DiagLegFade),
+    PC_SWAP_ENTRY(s_DiagLegSide),
+    PC_SWAP_ENTRY(s_DiagLegStrafe),
+    PC_SWAP_ENTRY(s_DiagLegLast),
+    PC_SWAP_ENTRY(s_pcMeleeNeedsRelease),
+    PC_SWAP_ENTRY(D_800C44D0),
+    PC_SWAP_ENTRY(D_800C44D4),
+    PC_SWAP_ENTRY(s_pcMtClickQueue),
+    PC_SWAP_ENTRY(s_pcPlayerPrevRotY),
+    PC_SWAP_ENTRY(s_pcPlayerPrevValid),
+    PC_SWAP_ENTRY(s_afkFrac),
+    PC_SWAP_ENTRY(s_moveFwdShiftAccum),
+    PC_SWAP_ENTRY(s_stepTapShiftAccum),
+    PC_SWAP_ENTRY(s_attackShiftAccum),
+    PC_SWAP_ENTRY(D_800C44E0),
+    PC_SWAP_ENTRY(s_rsPrevState),
+    PC_SWAP_ENTRY(s_rsPrevBodyKf),
+    PC_SWAP_ENTRY(s_rsPrevUpperKf),
+    PC_SWAP_ENTRY(s_rsStillTime),
+    PC_SWAP_ENTRY(s_rsStateTime),
+};
+#undef PC_SWAP_ENTRY
+
+size_t Pc_PlayerControl_StateSize(void)
+{
+    size_t total = 0;
+    size_t i;
+
+    for (i = 0; i < ARRAY_SIZE(s_PcPlayerSwapList); i++)
+        total += s_PcPlayerSwapList[i].n;
+    return total;
+}
+
+void Pc_PlayerControl_SwapState(u8* other)
+{
+    size_t i;
+
+    for (i = 0; i < ARRAY_SIZE(s_PcPlayerSwapList); i++)
+    {
+        u8*    live = (u8*)s_PcPlayerSwapList[i].p;
+        size_t n    = s_PcPlayerSwapList[i].n;
+        size_t k;
+
+        for (k = 0; k < n; k++)
+        {
+            u8 t     = live[k];
+            live[k]  = other[k];
+            other[k] = t;
+        }
+        other += n;
+    }
+}
+
+void Pc_PlayerControl_CopyState(u8* dst)
+{
+    size_t i;
+
+    for (i = 0; i < ARRAY_SIZE(s_PcPlayerSwapList); i++)
+    {
+        const u8* src = (const u8*)s_PcPlayerSwapList[i].p;
+        size_t    k;
+
+        for (k = 0; k < s_PcPlayerSwapList[i].n; k++)
+            *dst++ = src[k];
+    }
+}
+#endif

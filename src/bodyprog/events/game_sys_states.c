@@ -27,6 +27,7 @@ extern s_WorldEnvWork g_WorldEnvWork;
 #ifdef SH_PC_PORT
 #include "pc_pick.h"
 #include "pc_dark_harry.h"
+#include "pc_coop_local.h"
 #include "pc_pause_menu.h"
 #include "lang_ar.h"
 #endif
@@ -408,6 +409,12 @@ void GameState_InGame_Update(void) // 0x80038BD4
             Player_CombatUpdate(&g_SysWork.playerWork, g_SysWork.playerBoneCoords);
             func_8008A3AC(&g_SysWork.playerWork.player);
         }
+
+#ifdef SH_PC_PORT
+        /* Local co-op: player 2 updates, draws and attacks after player 1 and
+         * before the enemies, which only ever see player 1. */
+        Pc_Coop_Player2Pass();
+#endif
 
         Demo_DemoRandSeedRestore();
         Game_NpcRoomInitSpawn(true);

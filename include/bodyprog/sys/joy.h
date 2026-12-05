@@ -125,6 +125,9 @@ void Joy_ReadP1(void);
 void Joy_Update(void);
 
 void Joy_ControllerDataUpdate(void);
+#ifdef SH_PC_PORT
+void Joy_ControllerDataUpdateN(s_ControllerData* first, s32 count);
+#endif
 
 void ControllerData_AnalogToDigital(s_ControllerData* cont, bool arg1);
 

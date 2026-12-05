@@ -61,7 +61,13 @@ void Joy_Update(void) // 0x8003446C
     Joy_ControllerDataUpdate();
 }
 
+#ifdef SH_PC_PORT
+/* Local co-op runs player 2's pad through the same edge/pulse/stick logic as
+ * the two hardware ports, on a controller the engine never sees. */
+void Joy_ControllerDataUpdateN(s_ControllerData* first, s32 count)
+#else
 void Joy_ControllerDataUpdate(void) // 0x80034494
+#endif
 {
     #define CONTROLLER_COUNT             2
     #define PULSE_INITIAL_INTERVAL_TICKS (TICKS_PER_SECOND / 2)
@@ -74,7 +80,11 @@ void Joy_ControllerDataUpdate(void) // 0x80034494
     s32               btnsPulsed;
 
     // Update controller button flags.
+#ifdef SH_PC_PORT
+    for (i = count, cont = first; i > 0; i--, cont++)
+#else
     for (i = CONTROLLER_COUNT, cont = g_Controller0; i > 0; i--, cont++)
+#endif
     {
         prevBtnsHeld = cont->heldBtnFlags;
 
@@ -181,9 +191,17 @@ void Joy_ControllerDataUpdate(void) // 0x80034494
 
 #ifdef SH_PC_PORT
     /* Cleared after every controller has been folded in, not inside the loop. */
-    s_SwallowEdges = false;
+    if (first == g_Controller0)
+        s_SwallowEdges = false;
 #endif
 }
+
+#ifdef SH_PC_PORT
+void Joy_ControllerDataUpdate(void)
+{
+    Joy_ControllerDataUpdateN(g_Controller0, 2);
+}
+#endif
 
 void ControllerData_AnalogToDigital(s_ControllerData* cont, bool arg1) // 0x80034670
 {
