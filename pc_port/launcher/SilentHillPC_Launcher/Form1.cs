@@ -1117,7 +1117,7 @@ public partial class Form1 : Form
         Set(comboFlash, flashTip);
 
         const string fogTip =
-            "How far you can see through the fog. The default (1.10) is the classic game.\n" +
+            "How far you can see through the fog. The default (1.00) is the classic game.\n" +
             "Anything below 1.00 lets you see the world beyond the fog: the whole town is\n" +
             "drawn out to the horizon. Below about 0.70 the fog has only a minimal effect.\n" +
             "Also in game: F10 > Graphics.";
@@ -1575,8 +1575,8 @@ public partial class Form1 : Form
         // cannot show (set in game above 1.20) stays in the file unless moved.
         {
             float fs;
-            if (!float.TryParse(config.Get("fog_strength", "1.10"), System.Globalization.NumberStyles.Float,
-                                System.Globalization.CultureInfo.InvariantCulture, out fs)) fs = 1.10f;
+            if (!float.TryParse(config.Get("fog_strength", "1.00"), System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture, out fs)) fs = 1.00f;
             _fogLoadedStep = Math.Max(trackFog.Minimum, Math.Min(trackFog.Maximum, (int)Math.Round(fs / FogStep)));
             trackFog.Value = _fogLoadedStep;
             UpdateFogValueLabel();
