@@ -2901,8 +2901,10 @@ void MainLoop(void) // 0x80032EE0
         {
             extern void Pc_Rt_FrameUpdate(void);
             extern void Pc_LocMarker_Frame(void);
+            extern void Pc_VolFog_FrameUpdate(void);
             Pc_Rt_FrameUpdate();
             Pc_LocMarker_Frame();
+            Pc_VolFog_FrameUpdate();
         }
 
         /* Release the freeze-frame the instant the world item-pickup ends
