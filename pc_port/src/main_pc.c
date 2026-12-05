@@ -1279,6 +1279,20 @@ int main(int argc, char* argv[])
      * events and the stick reads as centred when focus returns. */
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 
+    /* The Arcade1Up player-1 panel ("robot", seen by input_diag on the
+     * cabinet). SDL's guessed Android mapping skips raw buttons 17 and 18
+     * (BUTTON_C / BUTTON_Z), the two bottom-row ends, so they never reached the
+     * game. This places each physical button on the SDL button the default
+     * pad binds already expect:
+     *   top row    Run (x / Square)    Aim (righttrigger / R2)  Map (y / Triangle)
+     *   bottom row Action (a / Cross)  Cancel (b / Circle)      Inventory (back / Select)
+     * Player 2's panel is a software keyboard (keypad keys), not a joystick,
+     * so it needs no mapping. */
+    SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG,
+        "0500bcd636343264306234635f780000,Arcade1Up Player 1,"
+        "x:b0,righttrigger:b1,y:b2,a:b17,b:b3,back:b18,start:b6,"
+        "dpup:b11,dpdown:b12,dpleft:b13,dpright:b14,platform:Android,");
+
     {
         /* SH_DATA_ROOT is the volume the player chose (SilentHillActivity /
          * StorageLocations) -- an SD card by default where one is present. The
