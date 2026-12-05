@@ -1284,13 +1284,13 @@ int main(int argc, char* argv[])
      * (BUTTON_C / BUTTON_Z), the two bottom-row ends, so they never reached the
      * game. This places each physical button on the SDL button the default
      * pad binds already expect:
-     *   top row    Run (x / Square)    Aim (righttrigger / R2)  Map (y / Triangle)
-     *   bottom row Action (a / Cross)  Cancel (b / Circle)      Inventory (back / Select)
+     *   top row    Action (a / Cross)  Aim (righttrigger / R2)  Map (y / Triangle)
+     *   bottom row Run (x / Square)    Cancel (b / Circle)      Inventory (back / Select)
      * Player 2's panel is a software keyboard (keypad keys), not a joystick,
      * so it needs no mapping. */
     SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG,
         "0500bcd636343264306234635f780000,Arcade1Up Player 1,"
-        "x:b0,righttrigger:b1,y:b2,a:b17,b:b3,back:b18,start:b6,"
+        "a:b0,righttrigger:b1,y:b2,x:b17,b:b3,back:b18,start:b6,"
         "dpup:b11,dpdown:b12,dpleft:b13,dpright:b14,platform:Android,");
 
     {
