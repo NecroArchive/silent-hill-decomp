@@ -59,9 +59,9 @@ option(SH_ASAN "Enable AddressSanitizer for memory corruption detection" OFF)
 # ON by default and free to be: ffmpeg is loaded at runtime, so this costs only the
 # headers at build time and nothing is bundled or linked. See the ffmpeg section below.
 option(SH_FMV_FFMPEG "Enable ffmpeg FMV fallback decoder (h264/h265/vp9/av1, mp4/mkv/webm)" ON)
-# The volumetric fog is not released yet (see pc_config.h): OFF in every
-# shipped build, ON only in a dev build that is testing it.
-option(SH_VOLFOG "Volumetric fog setting (unreleased)" OFF)
+# The volumetric fog (see pc_config.h). OFF builds without the setting, its
+# presets and its menu rows.
+option(SH_VOLFOG "Volumetric fog setting" ON)
 if(SH_VOLFOG)
     add_compile_definitions(SH_VOLFOG=1)
 endif()
