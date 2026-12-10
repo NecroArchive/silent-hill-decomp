@@ -2033,20 +2033,9 @@ void PcConfig_SimpleOfferShown(void)
     PcConfig_SaveKeyValue("simple_offered", "1");
 }
 
-/* 1 on an Xbox console. Its CPU is what limits the frame there: the draw
- * calls a frame submits cost it several times what they cost a desktop. */
-static int PcConfig_IsXbox(void)
-{
-#if defined(SH_UWP)
-    extern int Uwp_IsXbox(void);
-    return Uwp_IsXbox();
-#else
-    return 0;
-#endif
-}
-
 /* A player with no settings of their own yet starts in simple mode on
- * Enhanced: Normal, or on Low Spec on an Xbox. */
+ * Enhanced: Normal. An Xbox One started on Low Spec until the texture pool
+ * array took the draw calls down; it runs Normal now. */
 static void PcConfig_SimpleNewPlayer(void)
 {
     g_PcConfig.simpleMode = 1;
@@ -2054,7 +2043,7 @@ static void PcConfig_SimpleNewPlayer(void)
     s_simpleOffered       = 1;
     PcConfig_SaveKeyValue("simple_mode", "1");
     PcConfig_SaveKeyValue("simple_offered", "1");
-    PcConfig_SimplePresetApply(PcConfig_IsXbox() ? PC_SIMPLE_LOW : PC_SIMPLE_NORMAL);
+    PcConfig_SimplePresetApply(PC_SIMPLE_NORMAL);
 }
 
 /* The presets' World Visibility: 160 m. In map2_s00 at its heaviest view it
