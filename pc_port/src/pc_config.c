@@ -2033,6 +2033,18 @@ void PcConfig_SimpleOfferShown(void)
     PcConfig_SaveKeyValue("simple_offered", "1");
 }
 
+/* 1 on an Xbox console. Its CPU is what limits the frame there: the draw
+ * calls a frame submits cost it several times what they cost a desktop. */
+static int PcConfig_IsXbox(void)
+{
+#if defined(SH_UWP)
+    extern int Uwp_IsXbox(void);
+    return Uwp_IsXbox();
+#else
+    return 0;
+#endif
+}
+
 /* A player with no settings of their own yet starts in simple mode on
  * Enhanced: Normal. An Xbox One started on Low Spec until the texture pool
  * array took the draw calls down; it runs Normal now. */
