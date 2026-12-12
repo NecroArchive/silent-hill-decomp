@@ -1485,6 +1485,28 @@ int main(int argc, char* argv[])
              * stay out -- neither asks for placement. An explicit audio_spatial
              * still wins, so = 0 remains a way back to the stereo sink. */
             int wantSurround = g_PcConfig.audioOutput >= 2 && g_PcConfig.audioOutput <= 5;
+#if defined(SH_UWP)
+            /* An Xbox has no launcher to pick a layout in, and the console's own
+             * audio setting already says what is connected: auto takes the
+             * placed output when the default device has 5.1 or more. */
+            if (g_PcConfig.audioOutput == 0)
+            {
+                SDL_AudioSpec dev;
+                char*         devName = NULL;
+
+                if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0)
+                {
+                    if (SDL_GetDefaultAudioInfo(&devName, &dev, 0) == 0)
+                    {
+                        wantSurround = dev.channels >= 6;
+                        SH_LOG("Audio auto: default output has %d channels%s", dev.channels,
+                               wantSurround ? ", spatial on" : "");
+                        SDL_free(devName);
+                    }
+                    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+                }
+            }
+#endif
             /* Store the resolved value back so the log below, and anything
              * that reads it later, sees what actually happened. */
             if (!g_PcAudioConfig.spatialUserSet)
