@@ -2309,6 +2309,18 @@ static void Options_CharaSelectMenu_Control(void)
     }
 }
 
+/* The UWP build runs on Windows and on an Xbox; the screen is named for the
+ * device it is on. */
+static const char* PcOpt_ScreenName(void)
+{
+#if defined(SH_UWP)
+    extern int Uwp_IsXbox(void);
+    if (Uwp_IsXbox())
+        return "Xbox_Options";
+#endif
+    return "PC_Options";
+}
+
 static void Options_PcOptionsMenu_EntryStringsDraw(void)
 {
     /* USA Arabic draws leftward from X: the page is mirrored the way the patch
@@ -2320,7 +2332,7 @@ static void Options_PcOptionsMenu_EntryStringsDraw(void)
     int            count, i;
     const s_PcOpt* tbl = PcOpt_Page(&count);
     DVECTOR        strPos  = { PC_AR_USA(220, 100), 20 };
-    const char*    HEADING = "PC_Options";
+    const char*    HEADING = PcOpt_ScreenName();
 
     Gfx_StringSetColor(StringColorId_White);
     Gfx_StringSetPosition(strPos.vx, strPos.vy);
@@ -3700,6 +3712,7 @@ void Options_MainOptionsMenu_EntryStringsDraw(void) // 0x801E42EC
     {
         ENTRY_STRS[MainOptionsMenuEntry_AutoLoad] = "Language";
     }
+    ENTRY_STRS[MainOptionsMenuEntry_ScreenPosition] = PcOpt_ScreenName();
 #endif
 
     // @unused Likely an older implementation for active highlight selection position reference setup found in `Options_MainOptionsMenu_SelectionHighlightDraw`.

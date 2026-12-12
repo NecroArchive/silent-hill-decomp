@@ -202,6 +202,7 @@ static const s_MenuTranslation s_MenuTr[] = {
     /* --- PC Options (port-added screens — translated per user request; the
      * value labels shared with retail rows reuse the entries above) --- */
     { "PC_Options",        { "PC-Optionen",        "Options_PC",          "Opciones_PC",        "Opzioni_PC"     } },
+    { "Xbox_Options",      { "Xbox-Optionen",      "Options_Xbox",        "Opciones_Xbox",      "Opzioni_Xbox"   } },
     { "Resolution",        { "Aufl\xF6sung",       "R\xE9solution",       "Resoluci\xF3n",      "Risoluzione"    } },
     { "Window_Mode",       { "Fenstermodus",       "Mode_fen\xEAtre",     "Modo_ventana",       "Modo_finestra"  } },
     { "Texture_Filter",    { "Texturfilter",       "Filtre_texture",      "Filtro_textura",     "Filtro_texture" } },

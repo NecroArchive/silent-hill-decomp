@@ -2181,9 +2181,18 @@ void Pc_QolMods_Draw(void)
                               px, panelL + pad, bodyT, panelW - 2.0f * pad, lineH, 0.92f, 0.92f, 0.95f);
             break;
         case QM_NOTICE:
-            qm_draw_paragraph("You can install or remove them any time from " QM_PLATFORM_OPTIONS " > Set Up QoL Mods.",
-                              px, panelL + pad, bodyT, panelW - 2.0f * pad, lineH, 0.92f, 0.92f, 0.95f);
+        {
+            const char* where = QM_PLATFORM_OPTIONS;
+            char        text[128];
+#if defined(SH_UWP)
+            extern int Uwp_IsXbox(void);
+            if (Uwp_IsXbox())
+                where = "Xbox Options";
+#endif
+            snprintf(text, sizeof(text), "You can install or remove them any time from %s > Set Up QoL Mods.", where);
+            qm_draw_paragraph(text, px, panelL + pad, bodyT, panelW - 2.0f * pad, lineH, 0.92f, 0.92f, 0.95f);
             break;
+        }
         case QM_LOADING:
             qm_draw_paragraph("Getting the list of mods...", px, panelL + pad, bodyT, panelW - 2.0f * pad, lineH,
                               0.92f, 0.92f, 0.95f);

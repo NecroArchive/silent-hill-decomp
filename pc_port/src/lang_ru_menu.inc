@@ -181,6 +181,7 @@
 
 /* --- PC Options rows (budget 99) --- */
 { "PC_Options",        "Опции_ПК" },
+{ "Xbox_Options",      "Опции_Xbox" },
 { "Resolution",        "Разрешение" },
 { "Window_Mode",       "Режим_окна" },
 { "VSync",             "Вертик._синхр." },

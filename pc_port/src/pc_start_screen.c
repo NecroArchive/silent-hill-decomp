@@ -80,10 +80,10 @@ static const char* const kPresetNames[PC_SIMPLE_COUNT + 1] = {
 };
 static const char* const kPresetAbout[PC_SIMPLE_COUNT + 1] = {
     "The game as it was on the PlayStation: its own resolution, 30 fps and the original lighting.",
-    "Smooth textures, no PGXP or extra effects, at a lower resolution. For older graphics and Xbox One.",
-    "No FPS limit, sharper textures, per-pixel lighting and flashlight shadows.",
-    "Per-pixel lighting with Hero Light, and the modern flashlight with detailed shadows.",
-    "The highest shadow detail and the whole town in view through thinner fog. For powerful graphics cards.",
+    "Smooth textures, no PGXP or extra effects, at a lower resolution. For older graphics cards.",
+    "No FPS limit, sharper textures, per-pixel lighting, flashlight shadows and volumetric fog. The default.",
+    "Hero Light, the modern flashlight with detailed shadows, and the town in view to 160 m.",
+    "The highest shadow detail, with the town in view to 160 m. For powerful graphics cards.",
     "Settings changed in the game's own options.",
 };
 static const char* const kMinimapNames[9] = {
