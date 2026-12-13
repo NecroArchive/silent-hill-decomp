@@ -815,6 +815,10 @@ void Gfx_2dEffectsDraw(void) // 0x800550D0
             g_PsyX_FlashlightPoint  = 0;
         }
     }
+    {
+        extern void Pc_Lights_Frame(void);
+        Pc_Lights_Frame();
+    }
 #endif
 
     if (g_WorldEnvWork.field_2 != 0)
