@@ -2744,8 +2744,10 @@ void Pc_ConsoleExec(const char* line)
             if (mode < 0) {
                 cprintf("usage: AUDIOOUT auto|stereo|quad|51|71|hrtf");
             } else {
-                int live = PsyX_SPUAL_ApplyOutputMode(mode);
+                extern int Pc_Audio_ApplySpeakerLayout(void);
+                int live;
                 g_PcConfig.audioOutput = mode;
+                live = Pc_Audio_ApplySpeakerLayout();
                 PcConfig_SaveKeyValue("audio_output", kSpk[mode]);
                 if (!live)
                     cprintf("saved; this OpenAL build can't switch live - restart the game");
