@@ -160,6 +160,7 @@ s_PcConfig g_PcConfig = {
     .charaFaceAnim           = 0,
     .perPixelLighting        = 0,
     .heroLight               = 2,
+    .mapLights               = 1,
     .dreamBlurStrength       = 1.0f, /* feedback gain of that blur; 1.0 = hardware */
     .loadScreenMin           = 3.0f, /* seconds the Harry loading screen stays up at least */
     .minimapOpacity          = 100.0f,
@@ -1472,6 +1473,10 @@ else if (strcmp(key, "enable_plugins") == 0)
         else if (strcmp(key, "hero_light_flashlight") == 0)
         {
             g_PcConfig.heroLightWithFlashlight = atoi(value) != 0;
+        }
+        else if (strcmp(key, "map_lights") == 0)
+        {
+            g_PcConfig.mapLights = atoi(value) != 0;
         }
         else if (strcmp(key, "hero_light") == 0)
         {
