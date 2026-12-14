@@ -16,7 +16,7 @@
  *   6: pad_reload / pad_quick_turn default NONE -> rightshoulder / leftshoulder,
  *      filled only where the slot was unbound. (4 and 5 live on the mobile
  *      branches; numbering is shared so a merge never reuses a step.) */
-#define PC_CONFIG_VERSION 10
+#define PC_CONFIG_VERSION 11
 
 /* Minimap size range, as a percentage of the built-in MM_SIZE. The top end is a
  * little larger than the stock panel; the bottom end is a bit over half of it. */
@@ -633,6 +633,11 @@ typedef struct {
      * read in flat daylight and dim rooms: 0 off, 1 low, 2 medium, 3 high.
      * (config key: hero_light) */
     int  heroLight;
+
+    /* 1 (default) lets a map light with its own lamps and, in scenes the
+     * game lights flat, turns surfaces that carry normal maps toward a sun.
+     * (config key: map_lights) */
+    int  mapLights;
 
     /* 1 keeps that fill on while the flashlight is lit; 0 (default) drops it
      * then, since the beam already lights the character and the two together

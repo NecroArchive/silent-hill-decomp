@@ -27,7 +27,7 @@ s_PcConfig g_PcConfig = {
     .windowHeight   = 480,
     .fullscreen     = 0,
     .confineCursor  = 1, /* borderless/fullscreen pointer trap; alt-tab still releases it */
-    .disableCulling = 0,
+    .disableCulling = 1,
     .drawDistancePct = 100, /* 100 = vanilla ~61u; 200 doubles it (worth it with fog turned down) */
     .preloadChunks  = 1,
     .vsync          = 0,
@@ -159,6 +159,7 @@ s_PcConfig g_PcConfig = {
     .charaFaceAnim           = 0,
     .perPixelLighting        = 0,
     .heroLight               = 2,
+    .mapLights               = 1,
     .dreamBlurStrength       = 1.0f, /* feedback gain of that blur; 1.0 = hardware */
     .loadScreenMin           = 3.0f, /* seconds the Harry loading screen stays up at least */
     .minimapOpacity          = 100.0f,
@@ -1460,6 +1461,10 @@ else if (strcmp(key, "enable_plugins") == 0)
         {
             g_PcConfig.heroLightWithFlashlight = atoi(value) != 0;
         }
+        else if (strcmp(key, "map_lights") == 0)
+        {
+            g_PcConfig.mapLights = atoi(value) != 0;
+        }
         else if (strcmp(key, "hero_light") == 0)
         {
             g_PcConfig.heroLight = atoi(value);
@@ -1979,6 +1984,19 @@ else if (strcmp(key, "enable_plugins") == 0)
             PcConfig_SaveKeyValue("disable_culling", "0");
         }
 
+        /* v11: culling off again above Low Spec (see PcConfig_SimplePresetApply).
+         * v9 and the presets turned it on for everyone; this undoes that for all
+         * but the two presets that keep it. */
+        if (g_PcConfig.configVersion < 11 && !g_PcConfig.disableCulling)
+        {
+            const int p = PcConfig_SimplePresetDetect();
+            if (p != PC_SIMPLE_ORIGINAL && p != PC_SIMPLE_LOW)
+            {
+                g_PcConfig.disableCulling = 1;
+                PcConfig_SaveKeyValue("disable_culling", "1");
+            }
+        }
+
         /* v8 (builds with no launcher): a config that has never been through
          * this block is a new player's; they start on a preset. */
         if (PC_SIMPLE_IN_GAME_ONLY && g_PcConfig.configVersion == 0)
@@ -2020,20 +2038,9 @@ void PcConfig_SimpleOfferShown(void)
     PcConfig_SaveKeyValue("simple_offered", "1");
 }
 
-/* 1 on an Xbox console. Its CPU is what limits the frame there: the draw
- * calls a frame submits cost it several times what they cost a desktop. */
-static int PcConfig_IsXbox(void)
-{
-#if defined(SH_UWP)
-    extern int Uwp_IsXbox(void);
-    return Uwp_IsXbox();
-#else
-    return 0;
-#endif
-}
-
 /* A player with no settings of their own yet starts in simple mode on
- * Enhanced: Normal, or on Low Spec on an Xbox. */
+ * Enhanced: Normal. An Xbox One started on Low Spec until the texture pool
+ * array took the draw calls down; it runs Normal now. */
 static void PcConfig_SimpleNewPlayer(void)
 {
     g_PcConfig.simpleMode = 1;
@@ -2041,7 +2048,7 @@ static void PcConfig_SimpleNewPlayer(void)
     s_simpleOffered       = 1;
     PcConfig_SaveKeyValue("simple_mode", "1");
     PcConfig_SaveKeyValue("simple_offered", "1");
-    PcConfig_SimplePresetApply(PcConfig_IsXbox() ? PC_SIMPLE_LOW : PC_SIMPLE_NORMAL);
+    PcConfig_SimplePresetApply(PC_SIMPLE_NORMAL);
 }
 
 /* The presets' World Visibility: 160 m. In map2_s00 at its heaviest view it
@@ -2258,10 +2265,11 @@ void PcConfig_SimplePresetApply(int p)
         g_PcConfig.rtShadowSamples = v.rtRays;
         g_PcConfig.rtAoSamples     = v.rtAoRays;
     }
-    /* Culling on in every preset: what it drops lies outside the picture (its
-     * screen-edge bound follows the real aspect ratio, with a margin), and the
-     * draw calls it saves are most of a frame on an Xbox One or a phone. */
-    g_PcConfig.disableCulling     = 0;
+    /* Culling only in Original and Low Spec, where the draw calls it saves
+     * matter most. Above them it is off: with the game's fog it dropped parts
+     * of the world that were in the picture (detail models, building faces in
+     * the opening's cutscenes). */
+    g_PcConfig.disableCulling     = (p > PC_SIMPLE_LOW);
     g_PcConfig.preloadChunks      = v.preload;
     g_PcConfig.fogStrength        = v.fog;
     g_PcConfig.wholeMapExteriors  = v.town ? 1 : d->wholeMapExteriors;

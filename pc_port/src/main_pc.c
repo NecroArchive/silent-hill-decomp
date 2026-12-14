@@ -842,6 +842,40 @@ int Sh_LogSetEnabled(int on)
     return 1;
 }
 
+/* The software SPU's spatial request for a speaker layout: 0 the plain stereo
+ * sink, 1 the OpenAL placed field, 2 the placed field only if the device has
+ * surround channels. An explicit audio_spatial always wins. */
+static int Pc_Audio_SpatialRequest(int mode)
+{
+    int request = mode >= 2 && mode <= 5;
+
+    if (!PcAudioConfig_UsesSoftwareSpu())
+        return 0;
+#if defined(SH_UWP)
+    /* An Xbox has no launcher to pick a layout in, and the console's own
+     * audio setting already says what is connected. SDL can't report the
+     * default device's channel count on UWP, so OpenAL opens the device and
+     * the stereo sink takes over if it turns out to be stereo. */
+    if (mode == 0)
+        request = 2;
+#endif
+    if (g_PcAudioConfig.spatialUserSet)
+        request = g_PcAudioConfig.spatial ? 1 : 0;
+    return request;
+}
+
+/* Applies g_PcConfig.audioOutput to the running audio output. Returns 0 when
+ * the layout can only take effect after a restart. */
+int Pc_Audio_ApplySpeakerLayout(void)
+{
+    extern void PsyX_SPUAL_ConfigureSpatial(int enable, int speakers);
+    extern int  PsyX_SPUAL_ApplyOutputMode(int mode);
+    int mode = g_PcConfig.audioOutput;
+
+    PsyX_SPUAL_ConfigureSpatial(Pc_Audio_SpatialRequest(mode), mode);
+    return PsyX_SPUAL_ApplyOutputMode(mode);
+}
+
 int main(int argc, char* argv[])
 {
     /* Log file is NOT opened until after config load. SH_DBG calls before
@@ -1447,6 +1481,7 @@ int main(int argc, char* argv[])
              * being downmixed to stereo, so surround layouts finally get the
              * accurate reverb. Ignored by the legacy backend. */
             extern void PsyX_SPUAL_ConfigureSpatial(int enable, int speakers);
+            extern void PsyX_SPUAL_ConfigureSpatialTuning(float lfeGain, float reverbFront);
             /* audio_output 2..5 = quad, 5.1, 7.1, hrtf. Asking for any of those
              * on the software SPU used to do nothing at all: without spatial the
              * renderer falls through to the plain stereo sink and the layout is
@@ -1457,19 +1492,20 @@ int main(int argc, char* argv[])
              * plain stereo downmix and the mode does nothing. auto and stereo
              * stay out -- neither asks for placement. An explicit audio_spatial
              * still wins, so = 0 remains a way back to the stereo sink. */
-            int wantSurround = g_PcConfig.audioOutput >= 2 && g_PcConfig.audioOutput <= 5;
+            int request = Pc_Audio_SpatialRequest(g_PcConfig.audioOutput);
             /* Store the resolved value back so the log below, and anything
              * that reads it later, sees what actually happened. */
             if (!g_PcAudioConfig.spatialUserSet)
-                g_PcAudioConfig.spatial = wantSurround;
-            PsyX_SPUAL_ConfigureSpatial(
-                (PcAudioConfig_UsesSoftwareSpu() && g_PcAudioConfig.spatial) ? 1 : 0,
-                g_PcConfig.audioOutput);
+                g_PcAudioConfig.spatial = request;
+            PsyX_SPUAL_ConfigureSpatial(request, g_PcConfig.audioOutput);
+            PsyX_SPUAL_ConfigureSpatialTuning(
+                g_PcAudioConfig.spatialLfe, g_PcAudioConfig.spatialReverbFront);
         }
         if (PcAudioConfig_UsesSoftwareSpu()) {
-            SH_LOG("Software SPU output: renderer=%d backend=%d mode=%d rate=%d bit-perfect=%d spatial=%d",
+            SH_LOG("Software SPU output: renderer=%d backend=%d mode=%d rate=%d bit-perfect=%d spatial=%d (lfe=%.2f rev_front=%.2f)",
                    g_PcAudioConfig.renderer, g_PcAudioConfig.backend, g_PcAudioConfig.mode,
-                   g_PcAudioConfig.rate, g_PcAudioConfig.bitPerfect, g_PcAudioConfig.spatial);
+                   g_PcAudioConfig.rate, g_PcAudioConfig.bitPerfect, g_PcAudioConfig.spatial,
+                   g_PcAudioConfig.spatialLfe, g_PcAudioConfig.spatialReverbFront);
         } else {
             extern void PsyX_SPUAL_SetAdsrEnabled(int on);
             extern void PsyX_SPUAL_SetReverbDepthScale(float scale);
