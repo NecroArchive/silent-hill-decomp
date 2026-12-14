@@ -1,5 +1,12 @@
 # Silent Hill PC Port — Changelog
 
+## beta-2026.09.08.3 -- 2026-09-08
+- xa_wav.h: include stddef.h for size_t (Linux/macOS build fix)
+- Open-world island merging: school 1F hall + lobby share one walkable space
+- openworld: skip header relocation when the same DLL image comes back
+- openworld: courtyard island, vertical offsets, swinging door leaves
+- openworld: mirrored leaves, yard nudge, backdrop cut fix, camera rects, weather, north corridor
+
 ## beta-2026.09.06.2 -- 2026-09-06
 - Fixed issue where Harry would get back up very quickly when breaking out of a grab attack
 - Mod manager will now not re-extract files that have already been extracted, and will prompt you before overwriting anything that already exists
