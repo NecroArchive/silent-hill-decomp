@@ -24,6 +24,7 @@
 
 #include "hires_override.h"
 #include "pc_config.h"
+#include "pc_openworld.h"
 #include "pc_decals.h"
 #include "pc_wide_lm.h"
 #include "sh_log.h"
@@ -302,12 +303,15 @@ static int Surf_Classify(const VECTOR3* pos, const VECTOR3* origin)
     {
         const s_IpdHeader* ipd = chunk->ipdHdr;
         int                b;
+        s32                owOffX, owOffZ;
 
         if (ipd == NULL || IpdHeader_LoadStateGet(chunk) < StaticModelLoadState_Loaded ||
             !Ipd_CellPositionMatchCheck(chunk, &g_Map))
         {
             continue;
         }
+        /* Same cell origin Ipd_ChunkDraw uses, so a merged island is traced where it is drawn. */
+        Pc_Openworld_ChunkOffsetQ8(ipd, &owOffX, &owOffZ);
         for (b = 0; b < ipd->modelBufferCount; b++)
         {
             const s_IpdModelBuffer*   buf = &ipd->modelBuffers[b];
@@ -317,8 +321,8 @@ static int Surf_Classify(const VECTOR3* pos, const VECTOR3* origin)
             {
                 MATRIX mat = inst->mat;
 
-                mat.t[0] += ipd->cellX * Q12_TO_Q8(CHUNK_CELL_SIZE);
-                mat.t[2] += ipd->cellZ * Q12_TO_Q8(CHUNK_CELL_SIZE);
+                mat.t[0] += ipd->cellX * Q12_TO_Q8(CHUNK_CELL_SIZE) + owOffX;
+                mat.t[2] += ipd->cellZ * Q12_TO_Q8(CHUNK_CELL_SIZE) + owOffZ;
                 Surf_Model(&q, inst->modelHdr, &mat);
             }
         }

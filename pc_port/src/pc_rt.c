@@ -25,6 +25,7 @@
 #include "hires_override.h"
 #include "map_registry.h"
 #include "pc_config.h"
+#include "pc_openworld.h"
 #include "pc_decals.h"
 #include "pc_rt.h"
 #include "pc_wide_lm.h"
@@ -660,12 +661,15 @@ static void Rt_ForEachWorldModel(Rt_ModelFn fn, void* user)
     {
         const s_IpdHeader* ipd = chunk->ipdHdr;
         int                b;
+        s32                owOffX, owOffZ;
 
         if (ipd == NULL || IpdHeader_LoadStateGet((s_Chunk*)chunk) < StaticModelLoadState_Loaded ||
             !Ipd_CellPositionMatchCheck((s_Chunk*)chunk, &g_Map))
         {
             continue;
         }
+        /* Same cell origin Ipd_ChunkDraw uses, so a merged island is traced where it is drawn. */
+        Pc_Openworld_ChunkOffsetQ8(ipd, &owOffX, &owOffZ);
         for (b = 0; b < ipd->modelBufferCount; b++)
         {
             const s_IpdModelBuffer*   buf = &ipd->modelBuffers[b];
@@ -675,8 +679,8 @@ static void Rt_ForEachWorldModel(Rt_ModelFn fn, void* user)
             {
                 MATRIX mat = inst->mat;
 
-                mat.t[0] += ipd->cellX * Q12_TO_Q8(CHUNK_CELL_SIZE);
-                mat.t[2] += ipd->cellZ * Q12_TO_Q8(CHUNK_CELL_SIZE);
+                mat.t[0] += ipd->cellX * Q12_TO_Q8(CHUNK_CELL_SIZE) + owOffX;
+                mat.t[2] += ipd->cellZ * Q12_TO_Q8(CHUNK_CELL_SIZE) + owOffZ;
                 fn(inst->modelHdr, &mat, user);
             }
         }
