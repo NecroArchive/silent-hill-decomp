@@ -404,7 +404,9 @@ def _rasterise(rowmap, prims, W, H, value=None):
     composite's own coverage.
     """
     clamped = 0
-    for p in prims:
+    # Row 0 is drawn last, so it wins every texel it samples: an installed composite IS
+    # the slot's row 0, and must be right for it everywhere.
+    for p in [q for q in prims if q["row"] != 0] + [q for q in prims if q["row"] == 0]:
         uv = p["uvs"]
         row = p["row"] if value is None else value
         if uv[0][0] >= W or uv[1][0] >= W or uv[2][0] >= W or uv[3][0] >= W or \
@@ -655,14 +657,20 @@ def _render_composite(tim, rowmap):
     pal = tim["palettes"]
     ix = tim["idx"]
     ch = tim["clutH"]
+    # Texels no model reaches take row 0: a composite installed whole is the slot's
+    # row 0 and every row the runtime lacks falls back to it, so that is what anything
+    # outside the model union already samples. Left transparent, an upscaler's
+    # filtering bled the holes into the islands' edges.
     for i in range(W * H):
         r = rowmap[i]
-        if r < 0:
-            continue
         if r >= ch:
             oob += 1
-            continue  # left transparent
-        covered += 1
+        elif r >= 0:
+            covered += 1
+        else:
+            r = 0
+        if r >= ch:
+            r = 0
         y, x = divmod(i, W)
         _bgr555(pal[r][ix[y][x]], rgba, i * 4)
     return rgba, covered, oob

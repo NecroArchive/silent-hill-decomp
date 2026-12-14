@@ -326,21 +326,6 @@ void MapEvent_CutsceneOpening(void) // 0x0x800D9748
         vcChangeProjectionValue(Dms_CameraTargetGet(&g_Cutscene_CameraPositionTarget, &g_Cutscene_CameraLookAtTarget, NULL, g_Cutscene_Timer, (s_DmsHeader*)FS_BUFFER_16));
         vcUserCamTarget(&g_Cutscene_CameraPositionTarget, NULL, true);
         vcUserWatchTarget(&g_Cutscene_CameraLookAtTarget, NULL, true);
-        #ifdef SH_PC_PORT
-        {
-            static s32 _dmsDbg = 0;
-            if ((_dmsDbg++ % 60) == 0) {
-                printf("[DMS] t=%d cam=(%d,%d,%d) look=(%d,%d,%d) hero=(%d,%d,%d)\n",
-                       g_Cutscene_Timer,
-                       g_Cutscene_CameraPositionTarget.vx, g_Cutscene_CameraPositionTarget.vy, g_Cutscene_CameraPositionTarget.vz,
-                       g_Cutscene_CameraLookAtTarget.vx, g_Cutscene_CameraLookAtTarget.vy, g_Cutscene_CameraLookAtTarget.vz,
-                       g_SysWork.playerWork.player.position.vx,
-                       g_SysWork.playerWork.player.position.vy,
-                       g_SysWork.playerWork.player.position.vz);
-                fflush(stdout);
-            }
-        }
-        #endif
     }
 }
 
@@ -1448,6 +1433,10 @@ void Map_WorldObjectsUpdate(void) // 0x800DBF08
                 Sd_SfxStop(Sfx_Unk1361);
                 SD_Call(Sfx_Unk1358);
                 Savegame_EventFlagSet(EventFlag_188);
+#ifdef SH_PC_PORT
+                SH_DBG("[WHEELCHAIR] squeak started at player (%d, %d)",
+                       (int)(g_SysWork.playerWork.player.position.vx >> 12), (int)(g_SysWork.playerWork.player.position.vz >> 12));
+#endif
             }
 
             if (!Savegame_EventFlagGet(EventFlag_24))

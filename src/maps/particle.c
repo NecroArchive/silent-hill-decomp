@@ -9,6 +9,7 @@
 #include "maps/particle.h"
 
 #ifdef SH_PC_PORT
+#include "pc_config.h"
 #include "sh_log.h"
 #endif
 
@@ -54,6 +55,102 @@ static void Pc_BgEtcSpriteBandUvFix(POLY_FT4* poly)
     poly->v1 -= 128;
     poly->v2 -= 128;
     poly->v3 -= 128;
+}
+
+/* Snow flake / beam tip sprite: BG_ETC holds a plus of opaque texels inside a
+ * 4x4 box (CLUT indices 0 and 1; index 2 is the transparent entry of the snow
+ * CLUT rows at VRAM y 96..103). Vanilla covers that box with a right triangle
+ * and saves a vertex, because the PSX rasterizes by pixel corner: at its own
+ * resolution the hypotenuse never clips a texel it should have drawn.
+ *
+ * What the triangle looks like anywhere else was settled against DuckStation
+ * (four reference shots, 1x and 4x, PGXP on and off), and each of the four is
+ * matched here:
+ *
+ * - Upscaled, PGXP off: the triangle as it is. Its hypotenuse cuts the
+ *   lower-right texel diagonally, so a flake is a small wedge. Drawing the
+ *   whole box instead, as this did at every resolution for a while, made the
+ *   flakes square.
+ * - Upscaled, PGXP on: the same triangle with corner 0 at the GTE's sub-pixel
+ *   position and the two built corners on whole pixels, which is what an
+ *   emulator's PGXP makes of `x1 = x0; y1 = y0 + n`. Every flake is tilted a
+ *   little differently (Shadow_SpriteCorners).
+ * - About one target pixel per PSX pixel, PGXP off: the whole box, one texel
+ *   per pixel. A triangle sampled at pixel centres instead of corners would
+ *   lose whole texels and the one-pixel far flake; every texel it left out is
+ *   transparent, so the box is the PSX's own coverage.
+ * - The same with PGXP on: the precise triangle moved half a pixel, which
+ *   leaves one to three pixels of each flake, as DuckStation's 1x picture has
+ *   it.
+ *
+ * The texels are never filtered: a flake is a pixel pattern two or three
+ * texels across, and the references draw it as one. */
+static bool Pc_SpriteAtNativeScale(void)
+{
+    extern int g_windowHeight; /* PsyCross: lines in the target the scene is drawn into. */
+
+    return g_windowHeight < FRAMEBUFFER_HEIGHT_PROGRESSIVE * 2;
+}
+
+static POLY_FT4* Pc_SpriteTriToQuad(POLY_FT3* tri)
+{
+    POLY_FT4* quad  = (POLY_FT4*)tri;
+    s16       x     = tri->x0;
+    s16       y     = tri->y0;
+    s16       w     = tri->x2 - tri->x0;
+    s16       h     = tri->y1 - tri->y0;
+    u8        u     = tri->u0;
+    u8        v     = tri->v0;
+    u8        r     = tri->r0;
+    u8        g     = tri->g0;
+    u8        b     = tri->b0;
+    u16       clut  = tri->clut;
+    u16       tpage = tri->tpage;
+    bool      semi  = (tri->code & 2) != 0;
+
+    setPolyFT4(quad);
+    setSemiTrans(quad, semi);
+
+    quad->r0    = r;
+    quad->g0    = g;
+    quad->b0    = b;
+    quad->clut  = clut;
+    quad->tpage = tpage;
+
+    quad->x0 = x;
+    quad->y0 = y;
+    quad->u0 = u;
+    quad->v0 = v;
+
+    quad->x1 = x + w;
+    quad->y1 = y;
+    quad->u1 = u + w;
+    quad->v1 = v;
+
+    quad->x2 = x;
+    quad->y2 = y + h;
+    quad->u2 = u;
+    quad->v2 = v + h;
+
+    quad->x3 = x + w;
+    quad->y3 = y + h;
+    quad->u3 = u + w;
+    quad->v3 = v + h;
+
+    return quad;
+}
+
+/* Call with all three corners final, before the primitive is linked. */
+static void Pc_SpriteFinish(POLY_FT3* tri)
+{
+    const bool nativeScale = Pc_SpriteAtNativeScale();
+
+    PsyX_SetPrimUnfiltered(tri);
+
+    if (!Shadow_SpriteCorners(&tri->x0, &tri->x1, &tri->x2, nativeScale) && nativeScale)
+    {
+        Pc_SpriteTriToQuad(tri);
+    }
 }
 
 /* On PSX `sharedData_800DD58C_0_s00` IS `g_ParticlesAddedCount[1]` — one object,
@@ -118,21 +215,38 @@ static q19_12 s_pcParticleSimDt    = Q12(1.0f / 30.0f);
 
 static void Pc_ParticleSimTick(void)
 {
-    s_pcParticleSimAccum += g_DeltaTime;
-    s_pcParticleSimStep   = s_pcParticleSimAccum >= Q12(1.0f / 30.0f);
-    if (s_pcParticleSimStep)
+    /* weather_sim_hz 30 locks the simulation to the console's cadence (above);
+     * anything else runs it once per rendered frame on the real delta, which is
+     * what the port did before the lock and what the default restores. Per frame
+     * the dt-scaled parts (fall speed, wind, camera compensation) are identical
+     * either way; the frame-stepped parts (the snow random walk, spawn/rest
+     * counters, the wind ramp) evolve at frame rate, which is the trade the
+     * option exists to offer. */
+    if (g_PcConfig.weatherSimHz == 30)
     {
-        s_pcParticleSimAccum -= Q12(1.0f / 30.0f);
-        if (s_pcParticleSimAccum > Q12(1.0f / 30.0f))
+        s_pcParticleSimDt     = Q12(1.0f / 30.0f);
+        s_pcParticleSimAccum += g_DeltaTime;
+        s_pcParticleSimStep   = s_pcParticleSimAccum >= Q12(1.0f / 30.0f);
+        if (s_pcParticleSimStep)
         {
-            s_pcParticleSimAccum = Q12(1.0f / 30.0f);
+            s_pcParticleSimAccum -= Q12(1.0f / 30.0f);
+            if (s_pcParticleSimAccum > Q12(1.0f / 30.0f))
+            {
+                s_pcParticleSimAccum = Q12(1.0f / 30.0f);
+            }
         }
+        return;
     }
+
+    s_pcParticleSimAccum = Q12(0.0f);
+    s_pcParticleSimStep  = 1;
+    s_pcParticleSimDt    = g_DeltaTime;
 }
 #define PC_PARTICLE_DT (&s_pcParticleSimDt)
 #else
 #define PC_PARTICLE_DT (&g_DeltaTime)
 #endif
+
 
 #if !MAP_USE_PARTICLES
 
@@ -1469,6 +1583,7 @@ bool Particle_Update(s_Particle* partHead)
         updatePrev += g_ParticlesAddedCount[pass];
     }
 
+
     ////////////////////////////////////////////////////////////////////////////
 
     curPart = partHead;
@@ -2739,6 +2854,9 @@ void Particle_SnowDraw(s_Particle* part)
         setPolyFT3(polyFt3);
 
         gte_stsxy(&polyFt3->x0);
+#ifdef SH_PC_PORT
+        PGXP_StoreXy(&polyFt3->x0);
+#endif
         gte_stszotz(&zScreenStart);
 
         if (D_800C39A0 == 1 || D_800C39A0 == 4)
@@ -2838,6 +2956,10 @@ void Particle_SnowDraw(s_Particle* part)
                 polyFt3->y1   = polyFt3->y0 + 3;
             }
 
+#ifdef SH_PC_PORT
+            Pc_SpriteFinish(polyFt3);
+#endif
+
 #if defined(MAP1_S00) || defined(MAP6_S00)
             addPrim(&g_OrderingTable0[g_ActiveBufferIdx].org[zScreenStart], polyFt3);
 #elif defined(MAP7_S03)
@@ -2861,7 +2983,12 @@ void Particle_SnowDraw(s_Particle* part)
                     break;
             }
 #endif
+
+#ifdef SH_PC_PORT
+            GsOUT_PACKET_P = (PACKET*)((POLY_FT4*)polyFt3 + 1);
+#else
             GsOUT_PACKET_P = (PACKET*)&polyFt3[1];
+#endif
         }
     }
 }
@@ -2906,6 +3033,20 @@ void Particle_RainDraw(s_Particle* part, s32 arg1)
         sp10.vy = -1;
 
         Particle_BoundaryClamp(&sp10, sharedData_800E326C_0_s00.corners_0, &sharedData_800E326C_0_s00.corners_0[1], 0);
+
+#ifdef SH_PC_PORT
+        /* The clamp mirrors a drop that crossed the boundary line back inside it
+         * (the "rain does not fall past the fence" rule), and this is the DRAW
+         * pass: it runs every rendered frame and moves the streak's HEAD alone.
+         * The tail is re-synced by the simulation, which steps at 30 Hz, so above
+         * 30fps the tail stayed at the pre-mirror position for the rest of the
+         * step and the streak drew as a long line from there to the fence --
+         * stretching along the ground while running, nothing while standing
+         * still (issue #134). Carry the tail by the same displacement: the drop
+         * is still clamped, and the streak keeps the fall vector it had. */
+        localPart->position1_C.vx += sp10.vx - localPart->position0_0.vx;
+        localPart->position1_C.vz += sp10.vz - localPart->position0_0.vz;
+#endif
 
         localPart->position0_0.vx = sp10.vx;
         localPart->position0_0.vz = sp10.vz;
@@ -2963,6 +3104,7 @@ void Particle_RainDraw(s_Particle* part, s32 arg1)
             depth = depth >> 1;
 
             gte_stsxy(&poly->x1);
+
 
             if (depth > 32 && depth < ORDERING_TABLE_SIZE - 1)
             {
@@ -3518,6 +3660,7 @@ void Particle_MovementUpdate(s32 pass, s_Particle* part, u16* rand, q19_12* delt
                 localPart->position1_C.vz = localPart->position0_0.vz;
             }
 
+
             if (ABS(localPart->position0_0.vx) + ABS(localPart->position0_0.vz) > Q12(6.0))
             {
                 if (g_ParticleCameraMoved)
@@ -3599,6 +3742,30 @@ void sharedFunc_800CFFF8_0_s00(s32 pass, s_Particle* part, s16* rand)
     !defined(MAP7_S03)
     if (sharedData_800DD591_0_s00 != 0)
     {
+#ifdef SH_PC_PORT
+        /* Carry the streak's tail before leaving. The head was moved by the
+         * camera's travel at the top of this function; the tail is only ever
+         * brought back to it at the bottom, past this return. A drop that landed
+         * on grating (ground type 11 -> SnowType_HeavyWindy, and that type draws
+         * as a streak rather than a splash quad) therefore had its head dragged
+         * along by the camera every step while its tail stayed where it fell,
+         * stretching into a line that lay on the ground and grew with camera
+         * travel until the particle recycled -- only on grating, only while the
+         * view moved, running or merely turning (issue #134).
+         *
+         * The stale flag that lands us in here is a second, wider bug: PSX kept
+         * it in each map overlay's own data, so it began at zero on every load
+         * and only the maps that assign it ever saw it set. The port links one
+         * copy shared by every map, so walking out of the mall carries the mall's
+         * value into the streets, which never assign it. Left alone here because
+         * it also gates the rain-boundary clamp and the wander/respawn check, and
+         * those want their own testing. */
+        if (part->type_1F == SnowType_HeavyWindy || part->type_1F == 243)
+        {
+            part->position1_C.vx = part->position0_0.vx;
+            part->position1_C.vz = part->position0_0.vz;
+        }
+#endif
         return;
     }
 #endif
@@ -4213,21 +4380,6 @@ void Particle_SoundUpdate(void)
         case MapIdx_MAP4_S02:
             unkValDiv4 = sharedData_800E32CC_0_s00 >> 2; // `sharedData_800E32CC_0_s00 / 4`
 
-#ifdef SH_PC_PORT
-            /* TEMP [RAIN] probe (remove when the silent-rain report closes):
-             * ramp = current sound ramp, target = weather-machine intensity,
-             * atten = what Sd_SfxAttributesUpdate gets (0=full, 255=silent). */
-            {
-                static int s_rainLogCd = 0;
-                if ((s_rainLogCd++ % 120) == 0)
-                {
-                    SH_DBG("[RAIN] ramp=%d target=%d playing=%d vol=%d atten=%d",
-                           (int)sharedData_800E32CC_0_s00, (int)sharedData_800DD58C_0_s00,
-                           (int)g_SysWork.field_234B_0, (int)unkValDiv4,
-                           (int)(u8)(254 - (int)unkValDiv4));
-                }
-            }
-#endif
 
             if ((sharedData_800E32CC_0_s00 - sharedData_800DD58C_0_s00) > 15)
             {
@@ -4485,10 +4637,18 @@ void Particle_HyperBlasterBeamDraw(VECTOR3* vec0, q3_12* rotX, q3_12* rotY)
                     break;
             }
 
+#ifdef SH_PC_PORT
+            Pc_SpriteFinish(polyFt3);
+#endif
+
             if (zScreenStart >= 1 && zScreenStart < 0xFF)
             {
                 addPrim(&ot->org[zScreenStart], polyFt3);
+#ifdef SH_PC_PORT
+                GsOUT_PACKET_P = (PACKET*)((POLY_FT4*)polyFt3 + 1);
+#else
                 GsOUT_PACKET_P = (PACKET*)&polyFt3[1];
+#endif
             }
         }
     }

@@ -96,16 +96,17 @@ public class ControlsForm : Form
         { "key_cross", "C" }, { "key_circle", "V" }, { "key_triangle", "Z" }, { "key_square", "X" },
         { "key_l1", "A" }, { "key_r1", "D" }, { "key_l2", "Right Shift" }, { "key_r2", "Left Shift" },
         { "key_l3", "NONE" }, { "key_r3", "NONE" }, { "key_start", "Return" }, { "key_select", "Space" },
+        { "key_start_2", "Escape" },
         { "key_quicksave", "F6" }, { "key_quickload", "F8" },
         { "key_quick_options", "F10" }, { "pad_quick_options", "NONE" },
         { "key_change_cam", "F9" }, { "pad_change_cam", "rightstick" },
         { "key_swap_shoulder", "Mouse3" }, { "key_console", "`" },
         { "key_gfx_cycle", "\\" }, { "key_gfx_prev", "[" }, { "key_gfx_next", "]" },
-        { "key_exit_game", "Escape" },
+        { "key_exit_game", "NONE" },
         { "key_reload", "R" }, { "key_reload_2", "NONE" },
         { "key_cycle_weapons", "NONE" }, { "key_quick_heal", "NONE" },
-        { "pad_reload", "NONE" }, { "pad_cycle_weapons", "NONE" }, { "pad_quick_heal", "NONE" },
-        { "key_quick_turn", "NONE" }, { "pad_quick_turn", "NONE" },
+        { "pad_reload", "rightshoulder" }, { "pad_cycle_weapons", "NONE" }, { "pad_quick_heal", "NONE" },
+        { "key_quick_turn", "NONE" }, { "pad_quick_turn", "leftshoulder" },
         { "key_rear_look", "NONE" }, { "pad_rear_look", "NONE" },
         { "pad_cross", "a" }, { "pad_circle", "b" }, { "pad_triangle", "y" }, { "pad_square", "x" },
         { "pad_l1", "leftshoulder" }, { "pad_r1", "rightshoulder" }, { "pad_l2", "lefttrigger" }, { "pad_r2", "righttrigger" },
@@ -123,7 +124,7 @@ public class ControlsForm : Form
         { "key_cross", "Mouse1" }, { "key_circle", "F" }, { "key_triangle", "Tab" }, { "key_square", "Left Shift" },
         { "key_l1", "A" }, { "key_r1", "D" }, { "key_l2", "NONE" }, { "key_r2", "Mouse2" },
         { "key_start", "Return" }, { "key_select", "Space" },
-        { "key_cross_2", "E" },
+        { "key_cross_2", "E" }, { "key_start_2", "Escape" },
         { "pad_cross", "righttrigger" }, { "pad_circle", "b" }, { "pad_triangle", "y" }, { "pad_square", "leftshoulder" },
         { "pad_l1", "NONE" }, { "pad_r1", "NONE" }, { "pad_l2", "NONE" }, { "pad_r2", "lefttrigger" },
         { "pad_start", "start" }, { "pad_select", "back" },
@@ -131,10 +132,10 @@ public class ControlsForm : Form
         // PC-only actions (alt-cam scheme) — default to the same as classic until rebound.
         { "key_change_cam", "F9" }, { "pad_change_cam", "rightstick" },
         { "key_reload", "R" }, { "key_reload_2", "NONE" },
-        { "pad_reload", "NONE" },
+        { "pad_reload", "rightshoulder" },
         { "key_cycle_weapons", "NONE" }, { "pad_cycle_weapons", "NONE" },
         { "key_quick_heal", "NONE" }, { "pad_quick_heal", "NONE" },
-        { "key_quick_turn", "NONE" }, { "pad_quick_turn", "NONE" },
+        { "key_quick_turn", "NONE" }, { "pad_quick_turn", "leftshoulder" },
         { "key_rear_look", "NONE" }, { "pad_rear_look", "NONE" },
     };
 
@@ -431,15 +432,13 @@ public class ControlsForm : Form
         // for layouts that can't reach tilde.
         int consoleY = swapShoulderY + rowH;
         AddKeyRow("Console", "key_console", colKbX, consoleY, labelW, inputW, false);
-        tips.SetToolTip(inputs["key_console"],
-            "Developer console toggle (needs Allow debug controls = Yes). Hold to show/hide it; tap while open to type a command.");
+        tips.SetToolTip(inputs["key_console"], Loc.T("Toggles the developer console (needs Allow debug controls). Hold to show/hide; tap while open to type a command."));
 
         // Quick options overlay — in-game settings panel, keyboard-only like the
         // console above it.
         int quickOptY = consoleY + rowH;
         AddKeyRow("Quick Options", "key_quick_options", colKbX, quickOptY, labelW, inputW, false);
-        tips.SetToolTip(inputs["key_quick_options"],
-            "In-game quick options overlay: graphics, HUD, audio, cheats and debug settings, changeable while you play. Drag its title bar to move it.");
+        tips.SetToolTip(inputs["key_quick_options"], Loc.T("Opens the in-game quick options overlay (graphics, HUD, audio, cheats, debug). Drag its title bar to move it."));
 
         // Graphics-effect tuning keys (keyboard-only). Cycle picks which enabled
         // effect (flashlight / post-process / tonemap) is tuned; Prev/Next lower
@@ -448,17 +447,15 @@ public class ControlsForm : Form
         AddKeyRow("Gfx: Cycle Effect", "key_gfx_cycle", colKbX, gfxCycleY, labelW, inputW, false);
         AddKeyRow("Gfx: Adjust Down",  "key_gfx_prev",  colKbX, gfxCycleY + rowH,     labelW, inputW, false);
         AddKeyRow("Gfx: Adjust Up",    "key_gfx_next",  colKbX, gfxCycleY + rowH * 2, labelW, inputW, false);
-        tips.SetToolTip(inputs["key_gfx_cycle"],
-            "Cycles which enabled graphics effect (per-pixel flashlight, post-process, tone mapping) the Adjust keys tune.");
-        tips.SetToolTip(inputs["key_gfx_prev"], "Lowers the selected graphics effect's intensity (hold to repeat).");
-        tips.SetToolTip(inputs["key_gfx_next"], "Raises the selected graphics effect's intensity (hold to repeat).");
+        tips.SetToolTip(inputs["key_gfx_cycle"], Loc.T("Picks which graphics effect (flashlight, post-process, tone mapping) the Adjust keys change."));
+        tips.SetToolTip(inputs["key_gfx_prev"], Loc.T("Lowers the selected effect's intensity (hold to repeat)."));
+        tips.SetToolTip(inputs["key_gfx_next"], Loc.T("Raises the selected effect's intensity (hold to repeat)."));
 
         // Exit Game — quits at the title/main menu, warm-reboots to the title
-        // otherwise. Default Esc; unbind with Del/Backspace/Esc like any other bind.
+        // otherwise. Default Esc; unbind with Del/Backspace like any other bind.
         int exitGameY = gfxCycleY + rowH * 3;
         AddKeyRow("Exit Game", "key_exit_game", colKbX, exitGameY, labelW, inputW, false);
-        tips.SetToolTip(inputs["key_exit_game"],
-            "Quits to desktop at the title/main menu; warm-reboots to the title during gameplay or a cutscene. Unbind to disable.");
+        tips.SetToolTip(inputs["key_exit_game"], Loc.T("Quits to desktop at the title/main menu; restarts to the title during play. Unbind to disable."));
 
         // PC-only action binds (keyboard). Reload is a standard row under Inventory
         // above; Cycle Weapons / Quick Heal / Quick Turn / Rear Look are here. Rear
@@ -472,14 +469,10 @@ public class ControlsForm : Form
         TextBox boxRearLookKb = MakeBindBox("key_rear_look", colKbX + labelW, cycleHealY + rowH * 3 - 3, inputW);
         rearLookControls.Add(lblRearLookKb);
         rearLookControls.Add(boxRearLookKb);
-        tips.SetToolTip(inputs["key_cycle_weapons"],
-            "Cycles the equipped weapon through the weapons you own, weakest to strongest.");
-        tips.SetToolTip(inputs["key_quick_heal"],
-            "Uses the most sensible healing item you are carrying (a stronger one when badly hurt, a drink otherwise).");
-        tips.SetToolTip(inputs["key_quick_turn"],
-            "Quick 180 turn — Harry spins to face the opposite direction (animated, not a snap).");
-        tips.SetToolTip(boxRearLookKb,
-            "Hold to swing the camera behind Harry (Thirdperson / Over-the-Shoulder only). Bind it with the alt-cam scheme selected.");
+        tips.SetToolTip(inputs["key_cycle_weapons"], Loc.T("Switches to the next weapon you own, weakest to strongest."));
+        tips.SetToolTip(inputs["key_quick_heal"], Loc.T("Uses the best healing item you carry (a stronger one when badly hurt)."));
+        tips.SetToolTip(inputs["key_quick_turn"], Loc.T("Quick 180° turn (animated, not a snap)."));
+        tips.SetToolTip(boxRearLookKb, Loc.T("Hold to look behind Harry (Thirdperson / Over-the-Shoulder only). Bind it with Alt. Cam Controls ticked."));
 
         // Controller binds — primary + an alternate (second button) per action.
         for (int i = 0; i < ControllerBinds.Length; i++)
@@ -519,18 +512,12 @@ public class ControlsForm : Form
         rearLookControls.Add(lblRearLookPad);
         rearLookControls.Add(inputs["pad_rear_look"]);
         foreach (Control _rl in rearLookControls) _rl.Enabled = chkAltCamControls.Checked;
-        tips.SetToolTip(inputs["pad_reload"],
-            "Reload the equipped firearm on the controller (same action as the keyboard Reload).");
-        tips.SetToolTip(inputs["pad_cycle_weapons"],
-            "Cycles the equipped weapon through the weapons you own, weakest to strongest.");
-        tips.SetToolTip(inputs["pad_quick_heal"],
-            "Uses the most sensible healing item you are carrying (a stronger one when badly hurt).");
-        tips.SetToolTip(inputs["pad_quick_turn"],
-            "Quick 180 turn — Harry spins to face the opposite direction (animated, not a snap).");
-        tips.SetToolTip(inputs["pad_quick_options"],
-            "Optional controller button for the quick options overlay (same panel as the keyboard bind). Unbound by default.");
-        tips.SetToolTip(inputs["pad_rear_look"],
-            "Hold to swing the camera behind Harry (Thirdperson / Over-the-Shoulder only). Bind it with the alt-cam scheme selected.");
+        tips.SetToolTip(inputs["pad_reload"], Loc.T("Reloads the equipped firearm."));
+        tips.SetToolTip(inputs["pad_cycle_weapons"], Loc.T("Switches to the next weapon you own, weakest to strongest."));
+        tips.SetToolTip(inputs["pad_quick_heal"], Loc.T("Uses the best healing item you carry (a stronger one when badly hurt)."));
+        tips.SetToolTip(inputs["pad_quick_turn"], Loc.T("Quick 180° turn (animated, not a snap)."));
+        tips.SetToolTip(inputs["pad_quick_options"], Loc.T("Optional controller button for the quick options overlay. Unbound by default."));
+        tips.SetToolTip(inputs["pad_rear_look"], Loc.T("Hold to look behind Harry (Thirdperson / Over-the-Shoulder only). Bind it with Alt. Cam Controls ticked."));
 
         // --- Experimental section (right column) ---
         // The whole left column (header, Control Style, all checkboxes) is shifted
@@ -618,10 +605,7 @@ public class ControlsForm : Form
             ForeColor = TextColor,
         };
         Controls.Add(chk2dControls);
-        tips.SetToolTip(chk2dControls,
-            "Screen-relative movement for every camera except First Person (Classic fixed cameras + Thirdperson / " +
-            "Over-the-Shoulder): the stick / movement keys push Harry relative to the screen and he turns to face the " +
-            "direction you press, instead of tank controls. Off = the original per-camera controls.");
+        tips.SetToolTip(chk2dControls, Loc.T("Screen-relative movement for every camera except First-person: Harry turns toward the direction you press instead of using tank controls. Off = original controls."));
 
         // --- Sensitivity column (second column, right of the checkbox stack):
         // label + value box on one row, a slider line underneath (mirrors the
@@ -686,10 +670,7 @@ public class ControlsForm : Form
         trkFpsFov.Minimum = 40;
         trkFpsFov.Maximum = 140;
         WirePair(numFpsFov, trkFpsFov, 1m);
-        tips.SetToolTip(numFpsFov,
-            "Horizontal field of view (degrees, 4:3 basis) used ONLY while playing in First-person mode — menus, " +
-            "cutscenes, and the other cameras keep the game's original projection. Default 71.1 = the game's " +
-            "original FOV; 90 = standard FPS feel.");
+        tips.SetToolTip(numFpsFov, Loc.T("Horizontal FOV in First-person only (degrees, 4:3 basis). 71.1 = original, 90 = typical FPS."));
 
         AddLabel("Thirdperson FOV", sensX, sensY + 198, 125);
         numTpsFov = new NumericUpDown
@@ -709,10 +690,7 @@ public class ControlsForm : Form
         trkTpsFov.Minimum = 40;
         trkTpsFov.Maximum = 140;
         WirePair(numTpsFov, trkTpsFov, 1m);
-        tips.SetToolTip(numTpsFov,
-            "Horizontal field of view (degrees, 4:3 basis) used ONLY while playing in Thirdperson. " +
-            "Over-the-Shoulder has its own FOV below; the Classic fixed cameras always keep the game's " +
-            "original projection. Default 71.1 = the game's own FOV, so leaving it alone changes nothing.");
+        tips.SetToolTip(numTpsFov, Loc.T("Horizontal FOV in Thirdperson only (degrees, 4:3 basis). 71.1 = original."));
 
         AddLabel("Over-the-Shoulder FOV", sensX, sensY + 264, 140);
         numOtsFov = new NumericUpDown
@@ -732,9 +710,7 @@ public class ControlsForm : Form
         trkOtsFov.Minimum = 40;
         trkOtsFov.Maximum = 140;
         WirePair(numOtsFov, trkOtsFov, 1m);
-        tips.SetToolTip(numOtsFov,
-            "Horizontal field of view (degrees, 4:3 basis) used ONLY in the Over-the-Shoulder camera, " +
-            "independent of the Thirdperson FOV. Default 71.1 = the game's own FOV.");
+        tips.SetToolTip(numOtsFov, Loc.T("Horizontal FOV in Over-the-Shoulder only (degrees, 4:3 basis). 71.1 = original."));
 
         AddLabel("Thirdperson Aim Zoom", sensX, sensY + 330, 140);
         numTpsAimZoom = new NumericUpDown
@@ -754,10 +730,7 @@ public class ControlsForm : Form
         trkTpsAimZoom.Minimum = -200;
         trkTpsAimZoom.Maximum = 200;
         WirePair(numTpsAimZoom, trkTpsAimZoom, 1m);
-        tips.SetToolTip(numTpsAimZoom,
-            "How far the Thirdperson camera dollies while you aim, as a percentage of the zoom range. " +
-            "100 (default) = the original zoom, 200 = as close as it goes, 0 = no zoom, negative pulls the aim " +
-            "camera back for a wider view. Over-the-Shoulder has its own aim zoom below.");
+        tips.SetToolTip(numTpsAimZoom, Loc.T("How far the Thirdperson camera zooms in while aiming. 100 = original, 200 = closest, 0 = none, negative = pull back."));
 
         AddLabel("Over-the-Shoulder Aim Zoom", sensX, sensY + 396, 160);
         numOtsAimZoom = new NumericUpDown
@@ -777,14 +750,10 @@ public class ControlsForm : Form
         trkOtsAimZoom.Minimum = -200;
         trkOtsAimZoom.Maximum = 200;
         WirePair(numOtsAimZoom, trkOtsAimZoom, 1m);
-        tips.SetToolTip(numOtsAimZoom,
-            "How far the Over-the-Shoulder camera dollies while you aim, independent of the Thirdperson aim " +
-            "zoom. 100 (default) = the original zoom, 200 = as close as it goes, 0 = none, negative pulls back.");
+        tips.SetToolTip(numOtsAimZoom, Loc.T("How far the Over-the-Shoulder camera zooms in while aiming. 100 = original, 200 = closest, 0 = none, negative = pull back."));
 
-        tips.SetToolTip(numMouseSens,
-            "Mouse look-speed multiplier for the Thirdperson / Over-the-Shoulder / First-person cameras (1.0 = default).");
-        tips.SetToolTip(numControllerSens,
-            "Right-stick look-speed multiplier for the Thirdperson / Over-the-Shoulder / First-person cameras (1.0 = default).");
+        tips.SetToolTip(numMouseSens, Loc.T("Mouse look speed for the Thirdperson, Over-the-Shoulder and First-person cameras (1.0 = default)."));
+        tips.SetToolTip(numControllerSens, Loc.T("Right-stick look speed for the Thirdperson, Over-the-Shoulder and First-person cameras (1.0 = default)."));
 
         chkAimAssist = new CheckBox
         {
@@ -805,10 +774,7 @@ public class ControlsForm : Form
             ForeColor = TextColor,
         };
         Controls.Add(chkButtonSprint);
-        tips.SetToolTip(chkButtonSprint,
-            "Walk by default and only sprint while the bound Run control is held — like the classic control " +
-            "style. Applies to the alternate cameras (Thirdperson / Over-the-Shoulder / First-person) and to " +
-            "2D Controls under any camera. Off = pushing the stick most of the way also sprints.");
+        tips.SetToolTip(chkButtonSprint, Loc.T("Walk by default and sprint only while Run is held, like the classic controls. Off = pushing the stick far also sprints."));
 
         chkTpsCameraCollision = new CheckBox
         {
@@ -821,10 +787,7 @@ public class ControlsForm : Form
             ForeColor = TextColor,
         };
         Controls.Add(chkTpsCameraCollision);
-        tips.SetToolTip(chkTpsCameraCollision,
-            "Thirdperson / Over-the-Shoulder cameras only: when a wall would come between the camera and Harry, " +
-            "pull the camera in so it stays on his side of it (on = the default). Off = the camera holds its full " +
-            "orbit distance and is allowed to pass through geometry.");
+        tips.SetToolTip(chkTpsCameraCollision, Loc.T("Thirdperson / Over-the-Shoulder: pull the camera in when a wall gets between it and Harry. Off = the camera can pass through walls."));
 
         chkDisableDpad = new CheckBox
         {
@@ -835,29 +798,14 @@ public class ControlsForm : Form
             ForeColor = TextColor,
         };
         Controls.Add(chkDisableDpad);
-        tips.SetToolTip(chkDisableDpad,
-            "Stops the controller D-pad from walking / turning Harry, freeing it to be bound to actions — pick " +
-            "dpup / dpdown / dpleft / dpright for Reload, Cycle Weapons, Quick Heal, or any controller bind above. " +
-            "The D-pad still navigates menus and the inventory, and keyboard arrow keys are unaffected. " +
-            "Off = the D-pad moves Harry as usual.");
+        tips.SetToolTip(chkDisableDpad, Loc.T("Stops the D-pad from moving Harry so it can be bound to actions (dpup / dpdown / dpleft / dpright). Menus and arrow keys are unaffected."));
 
-        tips.SetToolTip(chkAimAssist,
-            "Thirdperson / Over-the-Shoulder free-aim only (NOT first person): when the reticle is over an enemy " +
-            "(mouse) or near one (controller), the shot is redirected onto the enemy's body so it connects instead of " +
-            "grazing the narrow hitbox. Mouse = light 'hit anywhere on the body'; controller = stronger auto-aim. " +
-            "Off = the bullet goes exactly where the reticle points.");
+        tips.SetToolTip(chkAimAssist, Loc.T("Thirdperson / Over-the-Shoulder only: shots near an enemy snap onto its body — light with the mouse, stronger on a controller. Off = shots go exactly where you aim."));
 
-        tips.SetToolTip(cmbControlStyle,
-            "Classic = original fixed cameras. Thirdperson Shooter = mouse / right-stick follow camera behind Harry. " +
-            "Over the Shoulder = the same, offset to one side (middle mouse swaps sides).");
-        tips.SetToolTip(chkTpsOtsAim,
-            "Thirdperson only: raising the gun eases the camera over Harry's shoulder, so you aim with the same framing " +
-            "as Over-the-Shoulder mode, then eases back to the centred camera when you lower it. The shoulder-swap bind " +
-            "works while aiming too. Off = Thirdperson keeps its centred camera while aiming.");
-        tips.SetToolTip(chkCrosshair,
-            "Draws a small crosshair at the center of the screen while you're aiming in Thirdperson / Over-the-Shoulder mode.");
-        tips.SetToolTip(cmbCrosshairStyle,
-            "Reticle shape: Cross (+), Dot, Circle, or Dashes. In game, Backspace cycles off -> the styles -> off.");
+        tips.SetToolTip(cmbControlStyle, Loc.T("Classic = original fixed cameras. Thirdperson Shooter = follow camera behind Harry. Over the Shoulder = the same, offset to one side (middle mouse swaps sides)."));
+        tips.SetToolTip(chkTpsOtsAim, Loc.T("Thirdperson only: aiming eases the camera over Harry's shoulder, and back when you lower the gun."));
+        tips.SetToolTip(chkCrosshair, Loc.T("Shows a crosshair while aiming in Thirdperson / Over-the-Shoulder."));
+        tips.SetToolTip(cmbCrosshairStyle, Loc.T("Crosshair shape. In game, Backspace cycles through the styles and off."));
 
         // Allow debug controls — on the bottom button row, to the right of Reset
         // to Defaults (clear of the keyboard column AND the Reset button).
@@ -904,6 +852,9 @@ public class ControlsForm : Form
         // translated width rather than the English one. The bind boxes and the
         // value combos are left alone by the walker — their text is config data.
         Loc.Apply(this);
+        // Both are index-mapped to their config value, so only the painted text changes.
+        Loc.LocalizeItems(cmbControlStyle);
+        Loc.LocalizeItems(cmbCrosshairStyle);
 
         SetupResizable();
     }
@@ -923,7 +874,7 @@ public class ControlsForm : Form
 
     private Label AddLabel(string text, int x, int y, int w)
     {
-        Label l = new Label { Text = text, Left = x, Top = y, Width = w, ForeColor = TextColor };
+        Label l = new Label { Text = text, Left = x, Top = y, Width = w, ForeColor = TextColor, AutoEllipsis = true };
         Controls.Add(l);
         return l;
     }
@@ -987,8 +938,7 @@ public class ControlsForm : Form
     private void KeyBox_Enter(object sender, EventArgs e)
     {
         TextBox tb = (TextBox)sender;
-        tb.Tag = tb.Text;            // remember current value
-        tb.Text = ListenPrompt;
+        tb.Text = ListenPrompt;      // the value itself stays in Tag
         tb.BackColor = Listening;
         // The click that focuses a box must not also bind as Mouse1.
         ignoreNextMouseBind = true;
@@ -998,7 +948,7 @@ public class ControlsForm : Form
     {
         TextBox tb = (TextBox)sender;
         if (tb.Text == ListenPrompt && tb.Tag != null)
-            tb.Text = (string)tb.Tag; // left without pressing a key -> restore
+            tb.Text = KeyLabel((string)tb.Tag); // left without pressing a key -> restore
         tb.BackColor = PanelBack;
         ignoreNextMouseBind = false;
     }
@@ -1016,8 +966,9 @@ public class ControlsForm : Form
 
         TextBox tb = (TextBox)sender;
 
-        // Esc / Backspace / Del clears the binding rather than binding that key.
-        if (e.KeyCode == Keys.Escape || e.KeyCode == Keys.Back || e.KeyCode == Keys.Delete)
+        // Backspace / Del clears the binding rather than binding that key.
+        // Escape is bound like any other: it is the default second Pause key.
+        if (e.KeyCode == Keys.Back || e.KeyCode == Keys.Delete)
         {
             tb.Text = "NONE";
             tb.Tag = "NONE";
@@ -1025,11 +976,10 @@ public class ControlsForm : Form
             return;
         }
 
-        Keys kc = ResolveSidedModifier(e.KeyCode);
-        string name;
-        if (KeyToSdl.TryGetValue(kc, out name))
+        string name = CaptureName(ResolveSidedModifier(e.KeyCode));
+        if (name != null)
         {
-            tb.Text = name;
+            tb.Text = KeyLabel(name);
             tb.Tag = name;          // so Leave keeps it
             ActiveControl = null;   // commit + stop listening
         }
@@ -1107,6 +1057,74 @@ public class ControlsForm : Form
         return k;
     }
 
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+    private const uint MAPVK_VK_TO_VSC  = 0;
+    private const uint MAPVK_VSC_TO_VK  = 1;
+    private const uint MAPVK_VK_TO_CHAR = 2;
+
+    // SDL scancode names are US-layout key positions, so a config means the same
+    // physical keys on every layout. The Keys value follows the key's label
+    // instead: on QWERTZ the key labelled Y is Keys.Y but scancode "Z" to the
+    // game. Keys whose label moves with the layout are therefore captured by
+    // their PC scancode and shown by their label on the active layout.
+    private static readonly Dictionary<uint, string> ScanToSdl = BuildScanMap();
+    private static readonly Dictionary<string, uint> SdlToScan = BuildSdlToScan();
+
+    private static Dictionary<uint, string> BuildScanMap()
+    {
+        var m = new Dictionary<uint, string>();
+        AddScanRow(m, 0x02, "1234567890-=");
+        AddScanRow(m, 0x10, "QWERTYUIOP[]");
+        AddScanRow(m, 0x1E, "ASDFGHJKL;'`");
+        AddScanRow(m, 0x2C, "ZXCVBNM,./");
+        m[0x2B] = "\\";
+        return m;
+    }
+
+    private static void AddScanRow(Dictionary<uint, string> m, uint first, string keys)
+    {
+        for (int i = 0; i < keys.Length; i++)
+            m[first + (uint)i] = keys[i].ToString();
+    }
+
+    private static Dictionary<string, uint> BuildSdlToScan()
+    {
+        var m = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in ScanToSdl)
+            m[kv.Value] = kv.Key;
+        return m;
+    }
+
+    // Letters, top-row digits and the OEM punctuation keys. The gate matters:
+    // keypad / shares scancode 0x35 with / and would otherwise capture as it.
+    private static bool IsLayoutKey(Keys k)
+    {
+        int vk = (int)k;
+        return (vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') ||
+               (vk >= 0xBA && vk <= 0xC0) || (vk >= 0xDB && vk <= 0xDF);
+    }
+
+    private static string CaptureName(Keys k)
+    {
+        string name;
+        if (IsLayoutKey(k) && ScanToSdl.TryGetValue(MapVirtualKey((uint)k, MAPVK_VK_TO_VSC), out name))
+            return name;
+        return KeyToSdl.TryGetValue(k, out name) ? name : null;
+    }
+
+    private static string KeyLabel(string name)
+    {
+        uint sc;
+        if (string.IsNullOrEmpty(name) || !SdlToScan.TryGetValue(name, out sc))
+            return name;
+        uint vk = MapVirtualKey(sc, MAPVK_VSC_TO_VK);
+        // The top bit flags a dead key; its character is still the label.
+        uint ch = (vk != 0) ? (MapVirtualKey(vk, MAPVK_VK_TO_CHAR) & 0x7FFFFFFF) : 0;
+        return (ch > ' ') ? char.ToUpperInvariant((char)ch).ToString() : name;
+    }
+
     // --- Load / save ----------------------------------------------------
 
     private void AddStyle(string id, string label)
@@ -1181,11 +1199,15 @@ public class ControlsForm : Form
     private static void SetControlValue(Control c, string val, string fallback)
     {
         TextBox tb = c as TextBox;
-        if (tb != null) { tb.Text = val; tb.Tag = val; return; }
+        if (tb != null) { tb.Text = KeyLabel(val); tb.Tag = val; return; }
         ComboBox cb = c as ComboBox;
         if (cb != null)
         {
             int idx = cb.Items.IndexOf(val);
+            // A value this list does not offer (set in game or by hand) is kept
+            // rather than replaced by the first entry on the next Save.
+            if (idx < 0 && !string.IsNullOrEmpty(val) && val != "NONE")
+                idx = cb.Items.Add(val);
             if (idx < 0) idx = cb.Items.IndexOf(fallback);
             cb.SelectedIndex = idx >= 0 ? idx : 0;
         }
@@ -1196,7 +1218,8 @@ public class ControlsForm : Form
         TextBox tb = c as TextBox;
         if (tb != null)
         {
-            string v = (tb.Text == ListenPrompt) ? (tb.Tag as string ?? "") : tb.Text.Trim();
+            // Tag holds the saved name; Text is its label on the active layout.
+            string v = (tb.Tag as string ?? "").Trim();
             return v.Length == 0 ? "NONE" : v;
         }
         ComboBox cb = c as ComboBox;
@@ -1207,6 +1230,10 @@ public class ControlsForm : Form
 
     private void LoadValues()
     {
+        // The game's in-game Controls panel writes config.cfg too; show what is on
+        // disk now, not the launcher's startup snapshot.
+        config.RefreshFromDisk();
+
         // Per-scheme binds: classic from the base key, altcam from base + "_altcam".
         foreach (string key in SchemeKeys)
         {
@@ -1224,9 +1251,14 @@ public class ControlsForm : Form
             SetControlValue(kv.Value, config.Get(kv.Key, def), def);
         }
 
-        activeScheme = 0;
-        chkAltCamControls.Checked = false;
-        PopulateUiFromScheme(0);
+        // Open on the scheme the game will actually use: with any alternate
+        // camera style the classic binds are not used at all, menus included, so
+        // editing them (the old fixed default page) looked like the launcher not
+        // saving.
+        activeScheme = config.Get("control_style", "classic") != "classic" ? 1 : 0;
+        chkAltCamControls.Checked = activeScheme == 1;
+        foreach (Control c in rearLookControls) c.Enabled = activeScheme == 1;
+        PopulateUiFromScheme(activeScheme);
 
         PopulateControlStyles();
 

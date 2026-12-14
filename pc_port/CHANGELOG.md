@@ -1,11 +1,966 @@
 # Silent Hill PC Port — Changelog
 
+## beta-2026.11.15.1 -- 2026-11-15
+- New Character Select screen: choose which model each character uses, with a live preview you can turn with the mouse and click to play its animations. It's under Character Customization in PC Options and in the quick menu, or type charmenu in the console
+- Additional Characters: download new character models right from the game. The first row of Character Select lists them by series with a preview; tick a character, a whole series or Download All and they install. The launcher's Mod Manager has the same list in its Additional Characters section, and it takes over from the old character packs (it asks before replacing them)
+- New pause menu with Continue, Quick Menu, Save, Load, Option and Exit, and Exit on the title screen now asks before quitting (credit to T-ReXx)
+- Character Face Animation (WIP): the original human characters can now blink, lip sync and breathe. It's off by default while it's being finished; turn it on in the quick menu (Graphics page) or set "chara_face_anim2 = 1". Lip sync also had a number of lines on the wrong speaker, those are fixed
+- The Arabic translations now work: the USA patch by Mansour (ETRD) and the PAL patch by Ahmed Khaled, M2D, r.h.h (Obeid) and RITO both display properly, with right-to-left menus and the port's own menus, achievements and quick menu in Arabic
+- Dithering is now its own option, separate from Texture Filter, in the launcher, PC Options and the quick menu, and you can choose its size: Native PSX, then 320x240, 640x480 and up (or the widescreen equivalent) to your full resolution ("dither_resolution" in config.cfg)
+- New Render Scale option in PC Options and the quick menu that renders the game at a fraction of your resolution for weaker GPUs ("render_scale", 0.25 to 1.0)
+- Auto Reload option in the quick menu (Controls page): Original (default) tops up the clip when you raise the gun like the original game, After Dry Fire reloads with the animation after you fire an empty clip, and Off leaves it to the reload button ("auto_reload")
+- The flashlight can follow your aim in Third Person and Over-the-Shoulder too, with separate settings for first and third person ("Flashlight Follows Aim" in the quick menu, "flashlight_follow_aim" and "flashlight_follow_aim_fps"). Fences and other see-through world art now cast proper flashlight shadows, and Beam Intensity and Beam Size go higher (up to 6.0 and 5.0)
+- Reset all settings from PC Options or the quick menu with R, or both triggers on a controller, and the brightness screen has its own Reset row and works with the mouse
+- The original game's options (music and sound effect volume, vibration, brightness, screen position and auto load) are now kept between launches even if you don't save
+- The alternate cameras can look further down, and Harry leans toward where you're aiming
+- Classic aim: Left and Right switch the locked target again
+- New option to hide the crosshair unless a gun is equipped ("crosshair_hide_melee", quick menu HUD page), and the katana's lunge now works in the alternate cameras
+- 2D Controls: under the fixed cameras, up on the stick is now straight up the screen at Harry's position, and a held direction keeps Harry walking the same way when the camera turns ("control_2d_hold", on by default)
+- Mouse buttons (the side buttons too) now work on Reload, Quick Heal, Quick Turn, Rear Look and the port's other actions, and new nextgun / nextmelee commands switch to your next gun or melee weapon. Command binds can use controller buttons as well, and they show up on the controls screen
+- Keyboard layouts other than QWERTY, and IMEs, now work properly: the console types by your layout and keys show their real names, in the game and the launcher (credit to T-ReXx)
+- The puzzle cursor follows the mouse directly, and the DualShock 4 / DualSense touchpad works as a trackpad on puzzles (credit to T-ReXx)
+- Switch 2 controllers now work on Windows (the game runs on SDL3 now)
+- If the Vulkan or Direct3D 11 renderer loses its device the game restarts itself on OpenGL, and "-renderer <name>" picks a renderer for one run
+- macOS: optional Metal renderer (Thanks to datamothra PR on github), and the release now bundles everything it needs to run (Thanks to kevin-coyle PR)
+- Better performance: leaner shaders when texture filtering and flashlight shadows are off, character models use a fraction of the texture memory, the texture budget follows your free video memory instead of the card's total, dark areas at night skip faces you can't see, and turning culling off no longer draws the whole map in fog
+- Bullet decals no longer show up on invisible walls, and shots at the cafe's windows leave a glass bullet hole
+- Essential QoL mods and character packs update themselves after a game update, and the game asks at the title screen when one of your Essential QoL mods has a newer version
+- From this launcher on, Realtime updates also bring new launchers: it checks the newest official release for a newer one
+- Shorter black screens during door transitions (Thanks to DurkaEbanaya PR on github)
+- Fixed hospital room occlusion, the kitchen phone camera clipping and the hospital elevator siren sound, the Hanged Scratcher sinking through the floor while dying, the Larval Stalker lingering as a dark figure after it fades out, the inventory bottle's liquid and item previews with PGXP, and the Japanese Rev 0 disc's animations and intro Mumbler model (Also thanks to DurkaEbanaya PRs)
+- Fixed the equipped weapon and reserve ammo lookup when loading a save (Thanks to BaktashGorgani PR on github)
+- Fixed a crash when starting a game in map1_s04
+- Fixed a case where picking up an item or ammo could overwrite another item in the inventory
+- Fixed the boiler room walkway disappearing after a quick load made inside the room
+- Fixed Harry's held weapon showing through his fingers
+- Fixed the No Subtitles mod missing some voiced lines, voice mod lines that play over another voice line, and the ending's "What the!?" being cut off
+- Fixed the PAL brightness setting hiding item models in the inventory, and the brightness and fog overlays not reaching the bottom of the screen with a tall field of view
+- BC7 .dds texture mods now work on every GPU and renderer
+- Attract demos don't start while you're using the mouse
+- World Visibility is in the quick menu again (Full or Off, shown when Fog Strength is below 1.0), and the Language option is only on the title screen now
+
+Commit summaries:
+- Update README with screenshot and feature details
+- Quick menu: FPS Limit row on PC and web
+- Language row: title screen only, on every disc
+- Update README to remove HD texture pack reference
+- Play As: -/+ cycle characters in the keyframe viewer, playas next/previous
+- textures: BC7 .dds mods work on ANGLE and other GPUs without BPTC
+- macOS: include stddef.h in pc_lipsync.h for Homebrew GCC 16 (PR #181 by datamothra)
+- macOS CI: bundle every Homebrew dylib in the zip release (PR #195 by kevin-coyle)
+- Reduce unnecessary black-screen waits during door transitions (PR #191 by DurkaEbanaya)
+- Stop stale SFX before freeing their VAB sample bank (hospital elevator siren) (PR #193 by DurkaEbanaya)
+- Fix hospital room occlusion and kitchen phone camera clipping (PR #192 by DurkaEbanaya)
+- Fix NTSC-J Rev 0 animation pointers and introductory Mumbler model (PR #194 by DurkaEbanaya)
+- Puzzle mouse cursor: direct placement, pointer held to puzzle bounds (PR #186 by thetrexx)
+- Puzzle cursor: DualShock 4 / DualSense touchpad as a trackpad (PR #188 by thetrexx)
+- Keyboard layouts and IMEs: detach the IME, layout-aware console and key labels (PR #189 by thetrexx)
+- Launcher 2026.10.27.1: layout-aware key capture from PR #189
+- Mix text-box voice files over a still-playing disc line instead of refusing them
+- Fix the ending's "What the!?" cut-off and the Voices tool labels around ~J2 pages
+- Fix inventory bottle liquid geometry and transparency (PR #197 by DurkaEbanaya)
+- Fix PGXP backface culling for inventory item previews (PR #198 by DurkaEbanaya)
+- Relaunch on OpenGL after a lost Vulkan/D3D11 device; -renderer argument
+- Quick menu: rename Character Lighting to Addon Character Lighting
+- Pause menu: CONTINUE / SAVE / LOAD / OPTION / EXIT, title EXIT confirm (PR #200 by thetrexx)
+- Pause menu: Japanese, Chinese, Polish, Portuguese and Russian strings
+- Skin: Monster Cybil wears the Cybil replacement
+- Skinned characters: PGXP-off depth on the OT bucket ramp, heads keep their own lean
+- Skinned characters: chest keeps its lean, empty hand follows its forearm, fuller blink
+- Brightness and fog overlays reach the bottom row at vfov > 1
+- Hero Light drops out while the flashlight is lit, unless kept
+- Launcher 2026.10.29.1: Additional Characters fold in the Essential QoL Mods section
+- Texture composites install directly as NAME.png / NAME.dds
+- Extract BIN composites: build before deleting TIMs, keep them beside, load as-is
+- Extract BIN: option to put the reference composites in a subfolder
+- Character Face Animation: stock humans blink, lip sync and breathe; all replaceable
+- Pointer: a request to show it lasts three presents, not one
+- Face animation: seams follow their owner bone, preload, wider mouths
+- Character Face Animation off by default until the joints are checked
+- Inventory: lay out translated labels by their real width
+- Pause menu: QUICK MENU row under CONTINUE
+- Pause menu: QUICK MENU actually opens the panel; blocked SAVE toasts
+- Pause menu: LOAD stays available during a boss fight
+- Skinned characters: a missing file no longer takes a model slot
+- Launcher: character packs update themselves after a game update
+- Modern meshes: fresh vertex storage per upload
+- Skinned characters: a fraction of the texture memory
+- Whole map: not in the dark exteriors
+- [PERF]: per-phase averages over the window
+- Launcher: every Essential QoL mod updates after a game update
+- [PERF]: the phase line prints on PC, with GPU time
+- Loading-screen motion blur: the PS1 loop, decaying per screen step
+- Framebuffer feedback: the cutscene overlays and soft focus at render resolution
+- PsyCross patch series: comment fix appended
+- PsyCross: framebuffer feedback at render resolution (loading trail, cutscene overlays, soft focus)
+- Melee crosshair toggle, katana lunge in alt cameras, pickup freeze continuity, pause and quit prompt layout
+- Pause menu: row pitch 15 to match the 75% rows
+- Pause menu: scaled rows are not filtered as world geometry
+- Pause menu: original row size and pitch below 480 lines
+- [PERF] GPU time measured only while a log is open
+- XA dispatch: FileAudible resolves to the software renderer where OpenAL is not built
+- gpubench: the GPU cost of each graphics setting, measured in place
+- Auto Reload option; the clip no longer fills silently when the gun is raised
+- Classic aim: Left/Right switches the locked target again
+- Classic aim: the body snap on a target switch reads the hold frame as the switch does
+- config_version shares one numbering with the mobile branches: pad defaults are step 6
+- Weapon keyframe table D_800294F4 from the right address; target switch at the hold frame
+- Quick menu: a click beside the panel turns the page (left forward, right back)
+- Culling off keeps the fog far plane as a draw cap at fog strength >= 1
+- Skins: rig an unrigged T-pose OBJ into a swap glb (tools/rig_static_obj.py)
+- rig_static_obj: joints on each segment's own depth, sleeve-wide arm gate
+- Character Select: per-character model choice with a live preview
+- Character Select: under PC Options as Character_Customization, not the title
+- Quick menu: Enable logging row on the Debug page
+- Character Select preview: no mat3() cast, the legacy GLSL dialect lacks it
+- Character Select fills the window: columns laid out against the wide field
+- Texture uploads: no zero prefill on NVIDIA; keep a loose PNG's texture on re-registration
+- Hide Character Select until it is finished
+- Pause menu: a click on CONTINUE no longer acts in the world
+- PAL: Brightness no longer blanks the inventory's item models
+- Update README with latest release links
+- Pickup prompt: Harry resumes the exact animation he had when it opened
+- Revert "Pickup prompt: Harry resumes the exact animation he had when it opened"
+- Pickup confirm: the live world no longer takes the item screen's framing
+- Pickup end: live projection starts from the world's values, not the item screen's
+- Realtime release notes: carry the maintainer's wording
+- Brightness screen: RESET row puts the four values back to their defaults
+- Reset all settings from the quick menu too; R, both triggers or a touch button
+- Flashlight follows the aim in Thirdperson and Over-the-Shoulder
+- Flashlight shadows from fences and other cut-out or semi-transparent world art
+- Brightness screen: mouse and touch pick rows and step values
+- Quick menu: World Visibility (fog below 1.0); face animation marked WIP
+- Quick menu: take World Visibility out for now; face animation keeps (WIP)
+- Reset settings: the New Game map goes back to map0_s00 too
+- Reset settings: camera mode back to Classic, and the gyro rows on phones
+- Map overlay: stop with a message when a present map module fails to load
+- Flashlight: Beam Intensity up to 6.0 and Beam Size up to 5.0
+- Alternate cameras: look further down, and Harry leans toward the aim
+- Arabic discs: detect both fan patches, right-to-left drawing, disc UI text
+- Arabic discs: port UI text shaped into each disc's cells, launcher lock
+- Arabic discs: the patches' mirrored UI layout
+- Arabic USA cells: waw-hamza takes the hamza-above mark 0x3E
+- Arabic discs: quick menu, bind panel and confirm boxes in Arabic
+- Ship gamedata/font/arabic.ttf (DejaVu Sans) for the Arabic overlays
+- Arabic PAL: centre the title and difficulty menus by measured width
+- Nightly: ship imported runtime DLLs + pc_port/angle, never a build/*.dll glob
+- Arabic discs: achievement titles and descriptions in a TrueType face
+- Russian discs and the Cyrillic pack: achievement text in TrueType too
+- TrueType menu text: draw into the screen target, not framebuffer 0
+- TrueType menu text: force additive blending
+- Arabic USA: native menus line up, numbers read left to right
+- Arabic/Cyrillic fonts: key, file and character names in TrueType; no glyph cap
+- GLES builds: clear depth without the glad pointer; Arabic platform headings
+- Flashlight follow-aim: off by default, aim-only in third person, no self-light
+- Skinned replacements on Harry's skeleton count as the player for the flashlight
+- Flashlight follows the camera: separate first-person and third-person settings
+- Auto Reload defaults to Original
+- PsyCross: the backs of Harry's legs take the flashlight again, as on the PSX
+- Quick menu: World Visibility returns as Full / Off, shown only below fog 1.0
+- Windows: run on SDL3 through sdl2-compat, with libusb for Switch 2 controllers
+- Character Select back in PC Options and the quick menu (in place of Play as)
+- Additional Characters: download, install and pick characters in game
+- Launcher 2026.11.7.1: Additional Characters from the per-character catalog
+- Character Select: the results theme plays from every screen it opens on
+- Character Select: original models preview from the disc and show by name
+- Character Select music: also heard when opened from the options screen
+- Console: charmenu / cmenu opens or closes Character Select (bindable)
+- Character Select: no placeholder behind a drawn preview; Bloody Incubator row out
+- Character Select: the mouse wheel only scrolls the list
+- Reset all settings: Character Select choices too, and Harry back to Harry
+- Character Select: TrueType detail lines, every language, local previews
+- Additional Characters: a real load order, custom copies win
+- Characters: limits high enough to feel unlimited
+- Character Select in game: frame it as a menu, not gameplay
+- Additional Characters: re-check the list on each menu visit
+- Additional Characters: QoL character packs move over; jojo prompt opt-out
+- Additional Characters: ask before replacing the QoL character packs
+- PC Options: Character_Customization below Map
+- Character Select: Harry's row showed "F"
+- Additional Characters: "Load Preview" button, sized to its label
+- Additional Characters: the two offers use the shared message box
+- Additional Characters: moves never happened in game; preview reloads
+- Additional Characters always win; pack details; launcher hang
+- Characters: base= plays a swap in a built-in character's slot
+- Character menus: framed right over gameplay; grey dividers; exact TTF widths
+- Character Select: over a game in progress, leave the music alone
+- Additional Characters: Download All, heavy-model warning, saved list, wrapped message box
+- Console: typing works again on the SDL3 runtime
+- Character Select: only the title's options screen takes the music
+- Character menus: a model not in memory loads after a second on its row
+- Character menus: preview dwell halved to half a second
+- Images folder, glass decals, character menu plates, preview reloads updated models
+- Characters: an updated model is read again without a restart
+- Additional Characters: ticked boxes are filled with the button plate
+- Character preview: drag to turn it, click to play one of the character's animations
+- Additional Characters: no SDL_strcasestr (SDL 2.26+), the Linux build's SDL lacks it
+- Launcher: on realtime builds, update the launcher itself from the newest official release
+- Skin loader: a narrower model's shoulders move onto the slot's; [PERF] says what was drawn
+- nextgun / nextmelee, and console commands on the controls screen
+- Mouse buttons work on the port's own actions and on command binds
+- Realtime zip no longer carries the old gamedata/decal.png
+- Texture budget follows free video memory; [PERF] logs video memory
+- [PERF] and gpubench report pixels shaded per frame
+- Custom characters no longer crash the browser build: file release callback has cgltf's signature
+- [PERF] names the pass the GPU time goes to, and reports a slow stretch as it starts
+- [PERF] reports this process's video memory against its Windows budget
+- [PERF] splits the CPU side of rendering and counts what breaks draw batches
+- Night: world faces the dark hides are not drawn
+- Lip sync: boat scene lines 'How did you get back here?' (Harry) and 'I followed the sewer' (Cybil) had their speakers swapped
+- [PERF] night cull line reports what it tested and the map's fog and light mode
+- Night cull: applied in the no-fog lit loop, where night maps actually draw
+- Crash starting a game in map1_s04: an empty disc file no longer turns into an endless read
+- map1_s04: the 98-12-16 sound test readout is back on PC
+- Save load: equipped-weapon and reserve-ammo searches stay inside the inventory (PR #206 by BaktashGorgani)
+- Hanged Scratcher no longer sinks through the floor while dying (PR #208 by DurkaEbanaya)
+- Larval Stalker no longer lingers as a dark figure after it fades out (PR #209 by DurkaEbanaya)
+- macOS: optional Metal renderer through ANGLE (PR #183 by datamothra)
+- PsyCross: Metal bootstrap includes SDL.h like the rest of the library
+- macOS build: run on macos-15
+- PsyCross: macOS build of the ANGLE bootstrap
+- Lean shaders: PsyCross bump, leanshader console command, -fullshaders switch
+- Render_Scale option: PC Options graphics page and quick menu graphics page
+- Persist the original game's options in config.cfg
+- Frame interpolation, stage 1: game hooks, config keys, console toggle
+- PsyCross: frame interpolation vsync pacing
+- frameinterp check: log predicted vs measured motion for 12 ticks
+- PsyCross: frame interpolation camera inverse fix
+- Frame interpolation: hand the renderer the characters' positions
+- PsyCross: frame interpolation presents from the pacing wait
+- Lip sync: 19 lines were on the wrong speaker; log each line's speaker and pitch
+- Launcher: realtime updates get a short note, not a warning
+- Lip sync: 'So long. Good luck out there.' is Harry's
+- Held firearms draw both sides of their faces
+- Revert "Held firearms draw both sides of their faces"
+- Held weapon no longer shows through Harry's fingers
+- 2D control: directions read off the screen where Harry stands, and held as world lines
+- Boiler room walkway survives a quick load made inside the room; Split Head logs each hit
+- Inventory: adds and ammo write-backs cannot land on another item; every add is logged; GIVE covers keys
+- No Subtitles mod: every voiced line is blanked, not only the ones timed ~J0
+- Essential QoL mods: the game offers an update at the title; the Mod Manager offers one when opened
+- Essential QoL mods: a character pack already replaced by Additional Characters is not offered as an update
+- Face animation and character swaps no longer stall the frame once per material
+- Texture loaders tell the renderer whether a texture has mipmaps
+- Character models: the downloads folder is looked up once, not on every frame
+- Mipmap note compiles out on the phones and the browser
+- PC Options: Disable Culling moves to the Controls page, above Bullet Decals
+- Face animation: no gap at the shoulder with PGXP off
+- PsyCross: timed screenshots for unattended runs
+- Attract demos wait while the mouse is in use; a console Enter stays out of the quick menu
+- Dithering gets its own PC Options row, and a choice of resolution
+- Launcher: the Dithering dropdown offers the same resolutions as the game
+- macOS launcher: PSX dithering is a choice of resolution, not an on/off toggle
+- Realtime builds carry the launcher built from the same commit
+
+## beta-2026.10.26.1 -- 2026-10-26
+- This is the first release with the new launcher that supports realtime updates. The PC port is now a rolling release: every change pushed to the project is built automatically and can be installed right away instead of waiting for the next official release. To turn it on, open Build Settings in the launcher and tick "Realtime updates". The Build list then shows the recent automatic builds, "latest" always installs the newest one, and you can pick an older build to roll back if something breaks. Realtime builds are untested, so back up your saves. Leave it unticked to keep getting official releases only
+- New native Achievements screen, reachable from the ACHIEVEMENTS row on the title menu (credit to T-ReXx)
+- New native Controls screen with controller button icons that match your gamepad, and you can switch icon sets (credit to T-ReXx)
+- Blended diagonal animations: in the alternate camera modes Harry's legs and hips now follow diagonal movement instead of sliding sideways (credit to T-ReXx)
+- Optional per-pixel lighting for the original world and characters, including default Harry. Turn on Per-Pixel Lighting in the quick menu (Lighting & Effects page) or set "per_pixel_lighting = 1". It's off by default and costs nothing while off. It comes with a Hero Light that keeps the player character readable in dark scenes, adjustable from Off to High in the same menu ("hero_light", 0 to 3, default 2)
+- glTF character swaps: drop a rigged HERO_<Name>.glb into gamedata/load/CHARA and it shows up as a playable character. Swaps get their own materials (normal maps, roughness/metallic, ambient occlusion and glowing emissive parts), per-pixel lighting, blinking, lip sync, breathing, fingers that close around held weapons and a ragdoll death ("ragdoll = 1"). Each model has an .ini for brightness, fog, flashlight and held weapon placement, and typing skinini in the console reloads it live. See the Skinned Character Replacement Guide for details
+- Essential QoL Mods are now built into the Mod Manager: tick one under the Essential QoL Mods section and press Apply, and it downloads, installs and applies automatically. Current list: HD Font (EU and US), HD Maps, HD Reimagined Images and No Subtitles. Installed ones are managed right from that row, and copies you downloaded yourself are recognized instead of doubled up
+- The Mod Manager now has Author and Description columns, filled from a modinfo.txt a mod can ship
+- Optional quick weapon switching with the number keys and mouse wheel ("quick_weapon_switch" in config.cfg, also in the quick menu)
+- FPS Limit is back in the quick menu
+- New option "crosshair_fps_aim_only = 1" shows the first-person crosshair only while aiming
+- macOS now has a self-contained Silent Hill PC.app with its own launcher
+- Better performance from fewer draw calls and less per-frame graphics work
+- Fixed screen fades running too fast above 60 FPS (Thanks to DurkaEbanaya PR on github)
+- Fixed water texture animation speed above 30 FPS (Also thanks to DurkaEbanaya PR)
+- Fixed the flashlight flare flickering while turning
+- Fixed classic 2D controls getting stuck when aiming after a run
+- Fixed Harry's belt flickering, and cutouts in the large mall TV with PGXP
+- Fixed the controller settings panel so your Cancel and Confirm binds back out and select
+- The mouse cursor is now one square, pixel-exact pointer on every screen
+
+Note: If you would like to submit major changes to the way things work internally, please make an effort to join the community, introduce yourself, and make a case for why you believe the change is necessary. I do not take random complex PRs in most cases.
+
+Commit summaries:
+- Loading-screen motion blur: the PS1 loop (unity copy, one 5-bit level off on the 127 frames) at render resolution, so Harry's trail smears like the console's instead of a short faint ghost
+- The cutscene ghosting overlays and the Alessa/Lisa soft focus read the frame at render resolution too, instead of a 320x224 copy blended over the scene
+- macOS: self-contained Silent Hill PC.app with a SwiftUI launcher
+- macOS launcher: prune links into other copies of the app
+- PsyCross: arm64 macOS build fix (WMPROBE tick counter)
+- Merged-format PSX shader (fewer draw calls) + mixshader console A/B
+- Mesh draw: per-vertex colour as closed forms, skip dead shadow copies
+- PsyCross: per-present GL trims (freeze attach, feedback blank memo, merged clear)
+- RetroAchievements: say why the achievements list will not open
+- Native menus: framework core (scroll, text fitting, row page)
+- Native menus: draw and input layer
+- Native menus: draw layer review fixes
+- Native menus: achievements screen
+- Native menus: ACHIEVEMENTS row, scrolling title menu, native achievements
+- Native menus: title menu review fixes
+- Native menus: split bind logic out of the GL bind panel
+- Native menus: switchable gamepad icon sets
+- Native menus: native Controls screen
+- Native menus: Controls screen review fixes
+- Native menus: localize the new screens
+- Native menus: final review fixes
+- Input glyphs: Kenney atlas and generator
+- Input glyphs: atlas generator review fixes
+- Input glyphs: bind, set and auto-detect mapping
+- Input glyphs: atlas registration and controller detection
+- Input glyphs: register the atlas at VRAM x 448 so glyph UVs fit u8
+- Input glyphs: draw Kenney glyphs on the Controls screen
+- Input glyphs: Controls screen review fixes
+- Input glyphs: localization and docs
+- Input glyphs: final review fixes
+- Native menus: Controls Back button, Reset on the right
+- Native menus: right-align the achievements counter
+- Native menus: list every wide key in InputGlyphs.md
+- Mouse cursor: one square, pixel-exact pointer on every screen
+- Native menus: fade out the Controls screen on exit
+- Native menus: scroll NmPage to a row the wheel skips to
+- Native menus: gate the wheel on the cursor being in the picture
+- Native menus: draw achievement text without menu localization
+- Native menus: ignore Escape during the fade into Achievements
+- Native menus: translator notes for every use of MENU.Map / MENU.Reload
+- WIP: integrate optional native quick weapon switching into controls
+- WIP: integrate optional native quick weapon switching into controls
+- WIP: integrate optional native quick weapon switching into controls
+- Use public SDL wheel events in native weapon switching
+- CI: compile Quick Weapons native integration on Windows
+- CI: isolate modified engine object compilation from upstream PsyCross failure
+- CI: attempt full Windows build with temporary MinGW/PsyCross compatibility patch
+- CI: bundle matching MinGW runtime DLLs for Windows native tests
+- CI: recursively bundle matching MinGW DLLs including OpenAL to fix startup entry points
+- Remove temporary CI packaging workflow before upstream review
+- Native menus: log why the ACHIEVEMENTS row is hidden instead of a console toast
+- Native menus: the selection underline glides like the options menus
+- fix: atomically drain quick weapon mouse wheel events
+- Screen fade: run at the intended speed above 60 fps
+- Native menus: text too wide for its space pans instead of ending in "..."
+- Native menus: only the selected row pans; other long rows end in "..."
+- Alt Russian: author's update (three lines)
+- Native menus: pans on screen together run in step
+- Native menus: a panning line no longer jumps away when it reaches x = -1
+- crosshair: add crosshair_fps_aim_only option for aim-only FPS crosshair
+- Merge PR #172: crosshair_fps_aim_only for an aim-only first-person crosshair
+- Merge PR #171: screen fades run at the intended speed above 60 fps
+- Merge PR #169: optional quick weapon switching (number keys, mouse wheel)
+- Quick weapon switching: document quick_weapon_switch in config.cfg
+- Merge PR #162: macOS Silent Hill PC.app with a SwiftUI launcher
+- Nightly releases: attach the macOS app (.dmg) next to the macOS zip
+- macOS launcher: capture the disc path by value for the copy task
+- Characters draw with per-pixel depth under PGXP (belt flicker)
+- Characters: arm each lit prim with its corners' SZ (belt flicker, PGXP off)
+- Skinned glTF character replacements (HERO first)
+- Ragdoll death for skinned replacements (config ragdoll = 1)
+- Skinned replacements: weapon depth, leg spacing, stronger ragdoll, blinking, guide
+- Skinned chara: keep the model's shoulder width
+- Skinned chara guide: hair cards need alpha in the PNG
+- Skinned chara: clavicles keep the model's slope
+- Skinned chara: straighter arms, fist round a held item
+- Skinned chara: non-Mixamo rigs, female voice via HERO.ini
+- PsyCross: Alt+Enter uses the options-menu window path
+- Title menu: show all rows, no scroll arrows
+- Fix classic 2D controls getting stuck when aiming after a run
+- Fix flashlight flare flicker by implementing OuterProduct12
+- Fix water texture animation speed above 30 FPS
+- Skinned chara: stop leg twist, add brightness and fog per model
+- Skinned chara: feet follow Harry's toe splay, per-model flashlight
+- Skinned replacements: Cybil (SIBYL), and lip sync from the voice line
+- Lip sync: a speaker table per voice line instead of pitch alone
+- Skinned Cybil: fill the scratch slots her kept gun hands read; line 48 is Cybil's
+- Skinned shape keys: read sparse morph targets
+- Skinned replacements: one output per drawn instance
+- Play As: HERO_* skinned models become extra Harry characters
+- Fix PGXP cutouts in the large mall TV
+- Skinned characters: visible with PGXP off, indexed and natively lit
+- Skinned swaps: keep Harry's hip frame, soften the waist, fix a lip speaker
+- Skinned swaps breathe
+- Merge PR #176: classic 2D controls no longer stick when aiming after a run
+- Merge PR #177: real OuterProduct12, fixes flashlight flare flicker while turning
+- Merge PR #178: sewer water animation follows game time above 30 FPS
+- Merge PR #179: PGXP cutouts in the large mall TV
+- PsyCross: Linux AArch64 OT pointer fix (PR #18), Linux vblank wait naps (adapted PR #20)
+- Menus: Russian PC-option labels, title marker centring, smaller pointer, PC page pauses play time
+- Skinned Harry: held weapon follows the replacement's fist
+- Skinned Harry: per-model held weapon tuning in the ini
+- Alternate cameras: legs follow diagonal movement
+- Diagonal legs: mix only the channels the clip keys
+- CI: Windows builds on every push, published as realtime builds
+- Launcher: opt-in realtime updates with rollback (2026.10.25.1)
+- PsyCross: newer mingw-w64 header fix; Windows CI reports every failure
+- Windows CI: build the FMV fallback against the shipped ffmpeg's headers
+- Realtime builds: one zip per build instead of one asset per file
+- Realtime changelog: every change since the last official release, by day
+- Realtime release: keep the iOS and Android builds, list them in the notes
+- Diagonal legs: walking turns the hips toward the travel direction
+- Realtime: newest-only release plus a realtime-history release
+- README: Latest Features, web play link, licensing moved to the end
+- Linux/macOS CI: realtime publish no longer copies the archive onto itself
+- Modify support section formatting in README
+- Launcher: one-time offer to turn on realtime updates (2026.10.25.3)
+- Launcher: detect an update by any older launcher key, not launcher_seen_*
+- Launcher: show the one-time realtime offer on fresh installs too
+- Skinned characters: per-pixel lighting and normal maps
+- Launcher: shorter one-time realtime offer text
+- Per-pixel lighting for the stock world and characters, and a hero light
+- Skinned characters: roughness/metallic, occlusion and emissive
+- Skinned characters: full gun placement in the ini, live reload, straight-finger grip
+- Launcher: Essential QoL Mods in the Mod Manager, Author/Description columns, modinfo.txt
+- realtime: keep the iOS AltStore/SideStore source, link it in the notes
+- Skinned characters: fist from the mesh for hands with no finger bones
+- Skinned characters: hand_relax ini setting for empty hands
+- Controller Settings panel: your Cancel/Confirm binds back out and select
+- Play-as: keep a hidden held item hidden across a character swap
+- Launcher: an installed Essential QoL mod is listed once, as its catalog row
+- Quick menu: FPS Limit row on PC and web
+- Update README with screenshot and feature details
+
+
+## beta-2026.10.16.1 -- 2026-10-16
+- The whole world can finally be seen. The new Fog/World Visibility slider in the launcher controls the thickness of the fog, and if it is set below 1.0 the entire map is drawn in the daylight outdoor parts of the game. I recommend something like 0.85-0.95 for oppressive fog with far away visuals. It needs PGXP, so the launcher will offer to turn it on if you lower the fog without it. Warning: This will impact performance and lowering fog below 1.0 is only recommended on somewhat modern devices. 
+- Lots of optimizations, the game should perform better in general and especially on lower end systems. A background timer no longer eats a whole CPU core, a lot of redundant per-frame graphics and debug work was removed, and texture packs look up their textures faster
+- Dialog Pause now emulates the pauses the original had the same way Duckstation does it. Normal matches the original, Short and Long scale it, and Off removes it. It's in the launcher and the quick menu
+- With thinner fog, monsters outside now spawn and despawn out of the camera's view so they don't pop in and out in plain sight. Indoors and at normal fog spawning is the same as the original
+- Fixed the first boss (Split Head) not hurting Harry with its melee attacks at high frame rates
+- Fixed shadows disappearing in menus, item pickups, doors, and examine screens
+- Fixed Harry running on a black floor and the missing road after the final boss, and the ending cutscenes now keep the normal fog so nothing shows that shouldn't
+- The sewer water and Harry's reflection in look much better than before
+- Fixed the sewer fence dropping before Harry before the Twinfeeler fight
+- Fixed the audio glitch at the start of FMVs
+- Starting a New Game directly on Old Silent Hill (map2_s00) now starts at the cafe door instead of in the void
+- Items on the floor indoors now show up as you get near them instead of only once you're in the same spot
+- Added an FPS counter, turn it on in the quick menu under Debug Actions > FPS Display and pick a corner
+- The mouse cursor now hides while you're using a controller and comes back when you use the mouse
+- Fixed the map and spawn dropdowns in the quick menu, the spawn list no longer shows map names and scrolling with the mouse wheel works properly
+- Aiming is now disabled while using Rear Look in the alternate camera modes
+- Typing in the console no longer triggers quick heal, and the console now supports cursor editing with the arrow keys, Home/End and Delete
+- Free camera has photo mode controls now
+
+Commit summaries:
+- Split Head body damage scaled to the 30 Hz tick; launcher Dialog Pause option
+- Shadows on every live world frame; sewer grating hinge at 30 Hz; STR FMV audio pre-roll and device close
+- docs: Oct 14 user report tracker, items 2/9 dropped, item 10 findings
+- Chunk slots never share the PSX RAM buffer: the map7_s03 ending's DMS loads clobbered the arena chunk
+- Dialogue pause is a CD-seek delay at voice start, not an end-of-line hold
+- docs: Oct 14 report tracker, items 6/8/10 updated
+- Sewer water caustic tile composited in software (bit-exact PSX words)
+- docs: sewer water item resolved
+- Bump PsyCross: dither untextured additive prims (sewer water octagon rings)
+- Bump PsyCross: per-pixel flashlight skips additive prims (sewer water blowout in Modern)
+- Sewer water reflection A/B: ADDSTP console switch + one-shot [WATERVRAM] palette log
+- [WATERREFL] sampled probe for the sewer water reflection sprite (gate, angle, colour)
+- WHOLEMAP console command: render the whole outdoor town, depth-sorted
+- docs: whole-map v5 (far-band z-buffer, wholemap console command)
+- Whole-map: far models no longer wrap to 256u-shifted spots near the player
+- wholemap probe / wholemap depth 0|1: diagnose the PGXP-only far road strips (PsyCross 8734b16)
+- PsyCross eae5954: per-prim depth table sized for whole-map frames, wider far probe
+- Console: caret editing with Left/Right, Home/End and Delete
+- OT clamp leaves room for the model's bucket base: far polys wrote past org[]
+- PsyCross 6a75fb6: whole-map far band uses painter order by default (fixes the white-tiled far road)
+- Whole-map: a depth-sorted far list past the OT instead of one shared bucket
+- Console PGXPDBG for the PGXP-only far ground holes (PsyCross 9043975)
+- PGXPDBG 16/32 help text (PsyCross 8905a98)
+- PsyCross 6b71f85: centroid v_uvlim fixes the PGXP+MSAA holes in distant ground
+- PGXPDBG 64/128 (PsyCross 99ce4d8)
+- PsyCross 63d2500: probe for misattached precise vertices
+- PGXP: world backface on the float projection, not just the whole-map far band
+- [WMPROBE] times the whole-map chunk submission (PsyCross 5e067cb)
+- Console open blocks the action binds: typing no longer quick-heals
+- PsyCross 8e07039: cache-friendly PGXP shadow tables (whole-map frame cost)
+- [WMPROBE] times vertex transform vs mesh emission (PsyCross 60b9b82)
+- Mesh drawer: skip the fog-overlay poly colour the PC never draws
+- docs: whole-map perf numbers and the fast far path plan
+- Whole-map fast far path: distant chunks from a world-space cache
+- [WMPROBE] far-path tallies: chunk builds, clip/backface/emit counts, refused model prims by reason
+- PsyCross: lean whole-map far-quad emitter
+- Whole map: far chunks drawn from GPU-resident meshes (wholemap gpu / layer)
+- Whole map: crossroads cells count as outdoor; freecam faster and carries Harry
+- Whole-map far cache: rebuild on slot reuse/texture moves; free camera photo-mode controls
+- Launcher/game binds: stop rewriting untouched keys, open the live scheme, no config line cap
+- Free camera: Harry stays put (drop bring-Harry and follow)
+- Launcher fog/world visibility slider; whole map auto below fog 1.0; Dialog Pause to quick menu
+- Launcher: user's layout cleanup, Dialog Pause back, fog value readout, cap 1.20
+- Launcher: language flag to the bottom-right corner
+- Whole map requires PGXP; launcher offers to enable it when fog drops below 1.00
+- Launcher: PGXP fog prompt waits for the slider to be released
+- Thinned fog: monsters spawn and despawn out of the camera's view
+- Alt Russian: author's update (hammer renamed, three subtitles trimmed)
+- New Game straight on map2_s00 starts at the cafe door, not in the void
+- PsyCross: PGXP shadow table back to the scattered hash (seams while turning)
+- Common pickups stay drawn near the player, not only in their own map cell
+- Pickups: Harry's cell and the adjacent ones; PsyCross blocked-scatter PGXP tables
+- Whole map: far-chunk cache reclaims slots; pickups widen in interiors only
+- perf-lowend: PsyCross uniform cache, greyprobe console switch
+- perf-lowend: bump PsyCross (depth-table wipe counter, table miss early-outs, sleeping interrupt thread)
+- perf-lowend: grey-flash probes removed, texture-pack lookup memo, timing untouched
+- Remove leftover per-frame probes and empty probe shells
+- Bump PsyCross: sleeping interrupt thread restored (tested, no timing drift)
+- Sewer water closed: addstp console switch and [WATERVRAM] palette log removed
+- Dialog Pause emulates the PSX per-line CD seek instead of a flat 300 ms
+- Quick menu dropdowns: Spawn no longer shows map names; wheel scrolls every notch
+- Ending cutscenes hold fog at the stock 1.0 while they play
+- Mouse cursor hides while a controller is in use, returns on mouse use
+- Rear Look refuses aim while held (TPS/OTS)
+- Thin-fog monster spawn rules apply outdoors only
+- [ROMPER-HOP] landing line only after a logged hop
+- FPS Display: Debug Actions row, counter in any corner
+
+## beta-2026.10.13.1 -- 2026-10-13
+- Mostly just fixes some issues with languages, including them not applying properly. This time the commit summaries are detailed enough that they should be self explanatory.
+
+Commit summaries:
+- Brightness screen: rows moved up so CLASSIC clears the reference bar
+- Language row: both Englishes named by release, item text cleared on every switch
+- Menus filter: Cyrillic glyphs stay point-sampled like kanji
+- Launcher: XA tool names its Englishes by release
+- Spanish (and every language) reaches dialog and examine text
+- Support for HD Cyrillic font at gamedata/load/1ST/FONT16_RU.png, with a template and guide
+
+## beta-2026.10.12.1 -- 2026-10-12
+- Fixed the Konami and KCET logos fading in separately from their white backgrounds, they now fade in together like the original
+- All three versions of the game (USA, PAL, and Japanese) can now be played in any supported language. Pick it with the new Game Language option in the launcher, which is set to Automatic by default and uses the disc's own language. It can also be changed from the Language option in the options menu, which is now on every version and works mid-game on USA and Japanese discs
+- Supported languages:
+  - English (US)
+  - English (PAL)
+  - German
+  - French
+  - Spanish
+  - Italian
+  - Japanese
+  - Chinese
+  - Russian (Team Raccoon's translation, with the PC port's menus translated by Claude)
+  - Polish (thanks to rafalekkB)
+  - Brazilian Portuguese (thanks to StarKillerChief)
+- Languages can now be installed as mods, either by dropping a .lang file into gamedata/lang or through the Mod Manager
+- Accented and Cyrillic letters now display correctly on every version of the game
+- HD font packs now work on every version and in every language. The EU HD font by ivanproff is recommended for everything except US English on a USA disc, and the Mod Manager will offer to download it if you have the US version installed with a different language or version
+- The quick options menu, controls panel, and confirmation boxes now follow the game language, including Japanese and Chinese
+- Added a Native (PSX) resolution option in the launcher that renders every screen at the original game's resolution and switches between them like the original does 
+- UI filtering now actually works on the original menus and art instead of only texture packs, and fixed the lines it left on the loading screen, around the boot logos, and on the mouse cursor. Japanese and Chinese text stays sharp with it on
+- The main menu style (US, EU, or Japanese) can now be picked under Menu Type in the launcher on any version
+- Brightness, contrast, and saturation no longer affect menus and FMVs, and the original console Brightness setting is back 
+- Added a Crosshair Style option in Quick Options > HUD
+- Added a Rest Zoom option to the View page to move the camera closer without changing the FOV
+- A lot more controllers now work out of the box, like the PlayStation Classic controller, and controllers plugged in before launching are now detected
+- Fixed Harry sometimes not responding to input when surrounded by several enemies
+- Fixed voice lines added by voice mods getting cut off when the text box advances
+- The Uncensored option now works on the Japanese version too
+- Fixed a freeze after a few minutes of play on Android
+- Fixed a crash when picking up items in the cafe on macOS, and a black screen on macOS 
+- Fixed enlarged subtitles looking blurry
+- Fixed clicking the left arrow on the Language row going forward instead of back
+- New NOCOL console command to walk through walls and other characters
+
+Commit summaries:
+- Text overrides keep the line's own terminator, so blanked cutscenes still chain
+- Russian as a selectable language, and languages installable as mods
+- NTSC-J: English as a third choice on the Language row
+- NOCOL / NOCOLLIDE: phase a character out of collision but keep the ground
+- Russian: capital Э no longer reads as a control code on a consolgames disc
+- German, French, Spanish and Italian on any disc
+- Title screen style is a setting, not the disc
+- Japanese on any disc: the kanji never needed the Japanese one
+- US atlas: fall back for the three accents the PAL packs lean on
+- The Language row lists what THIS disc can actually offer, and PAL English joins it
+- Three main menus, any of them on any disc
+- Language switch: the glyphs change on the same frame as the advances
+- Import the PAL font atlas, so a language looks the same on any disc
+- A pack's story text installs on a US or Japanese disc too, not just PAL
+- Enlarged subtitles are no longer filtered as if they were scenery
+- Japanese menus travel with the pack, and the two Englishes are both selectable
+- Check the packs before shipping them, and recover 12 menu strings that were lost
+- The Japanese disc's Language row joins the rest, keeping its own three intact
+- Bound the walk/run blend so a swarm cannot kill player input
+- Chinese works on any disc, re-keyed out of zh.pack
+- Brightness screen: bring back the classic console control (#150)
+- Image adjustments stop grading the menus and FMVs (#150)
+- Brightness screen: size the CLASSIC label from the real space advance
+- A de/fr/es/it pack reads the menus and overlays already written for that language
+- Translate 38 menu rows retail left in English, and stop undercounting the rest
+- German, French, Spanish and Italian are complete; nothing falls back to English
+- A missing font atlas falls back instead of pointing FONT16 at empty VRAM
+- Russian and Polish are complete, and 58 story lines were never missing
+- The F10 overlay can draw Japanese and Chinese at all
+- Tool: locate the Japanese menu strings still on the disc
+- A font pack built for either region now works on both
+- Added text-box voices hold the page until the clip finishes
+- No language pack has ever appeared in the row, on any disc
+- A hi-res font pack works on the other region too, not just a raw TIM one
+- Cross-region languages are opt-in, so a release changes nothing by default
+- Launcher: pick the main menu type
+- PAL gets every language by default; the gate is only for discs that must import the atlas
+- Log what the Language row actually offers
+- Say where the pack scan looked when it cannot open the directory
+- Brazilian Portuguese, with the ten letters the PAL font cannot draw
+- A hi-res font pack gets the built letters too, at its own resolution
+- Portuguese reaches zero, and the Language row learns to say its own names
+- The save/load screen was unreachable for every translator
+- Rest Zoom: move the resting camera without touching the FOV
+- Polish and Russian get the save/load screen too
+- Keep the raw template JSON in step with the 18 new strings
+- Every language past the fifth pack was silently becoming English
+- A hi-res font pack follows the atlas when it moves home
+- Revert the hi-res re-read: it corrupted the atlas instead of following it
+- A saved language survives a reboot on the disc it was saved on
+- The Language row says Português
+- A hi-res font pack follows the atlas, this time without touching VRAM
+- Two font faults the methodical pass separated out
+- The re-laid atlas was two rows short, so Russian and Polish had nowhere to build
+- Stop writing the atlas into live map textures; the collision IS the bug
+- The scaled-text exemption was dragging world billboards out of 3D with it
+- Back out tonight's font work to the last state you confirmed good
+- Nothing draws from the PAL cell grid on a disc that keeps other art there
+- Repair twelve NUL bytes that scripted edits left where a backslash-zero belongs
+- Language defaults to automatic, and a refused one goes back to it
+- A US-cut hi-res font is for US English on a USA disc, and nothing else
+- Launcher: pick the game's language, and say where the EU font comes from
+- Say what a disc can actually show, and where the EU font comes from
+- Self-review of the language work: four things that were not right
+- Mod Manager offers the EU HD font when the US one is enabled under the wrong combo
+- Russian with an HD font on PAL, Alt Russian not listed, and the review's real finds
+- Accents on USA and NTSC-J: the PAL grid as a pinned override, never an upload
+- docs: prop physics and wind foliage feasibility (research only)
+- Console: bare kf toggles the keyframe viewer
+- Finish retiring the K key: the Quick Options row and six languages
+- Kanji packs on USA lost the Latin strip: re-lay to the disc's shape, not the layout's
+- Language row: a pack's menu label is drawn in full, not cut at 10 glyphs
+- Ship gamecontrollerdb.txt, so pads SDL doesn't know work out of the box
+- PsyCross e076d4d: pads already plugged in at boot now get opened
+- Quick Options > HUD: a Crosshair Style row
+- NTSC-J languages: pack menus, in-game switching, no switch flash, CJK quick menu
+- Overlay CJK fonts on macOS and Linux, and English instead of boxes without one
+- Filtering options: the in-game row stopped writing a key the loader discards
+- Native (PSX) resolution option (issue #155)
+- Uncensored also uncensors NTSC-J, which was censored too
+- macOS: share the exe's PsyCross with map dylibs, compile overlay shaders on core profile
+- PsyCross 1ea394d: the macOS half of #157
+- Fix the cabinet freeze: Discord IPC leaked ~3 sockets/s through PsyCross close()
+- Language row: the disc's own English is just "English", and names fit the arrows
+- Japanese, Chinese and game-font text stay sharp with the Menus filter on
+- Menus filter smooths the Latin font again; only kanji/hanzi stay sharp
+- Mouse cursor: no green specks on its edges with the Menus filter on
+- Boot logos fade in with their background, not as a dark panel inside it
+- Boot logos stay sharp under the Menus filter, so no outline around them
+- PsyCross: no coloured line on the loading screen's edge with the Menus filter
+- Options: clicking the left arrow steps back, not forward
+
+## beta-2026.10.02.1 -- 2026-10-02
+- Fixed surround sound on the software SPU audio path (current default), now selecting 5.1 or 7.1 will work correctly
+- Added scaling mode and separated dithering from filtering in the launcher, now upscaling from low resolutions can look much better
+- New console commands health, heal, info, goto, bring, and freeze that can all work on a selected npc
+- Fixed results screen movement distance counter
+- Text size option has been added for subtitles, memos, and messages (Still a WIP, looks glitchy in places)
+- Aspect ratio fixes for effects, such as the light after fighting floatstinger and the lighthouse (thanks to thetrexx)
+- Fixed issue where game could briefly speed up after an FMV (also thanks to thetrexx)
+- Fixed hyperblaster audio issue with floatstinger (again thanks to thetrexx)
+- Fixed scale command for bosses (untested on all)
+- Fixed issue where reversing walk/run would break melee aiming in alternate cam modes
+
+Commit summaries:
+- Asking for a surround layout now enables spatial output, and document it
+- hrtf also implies spatial output
+- PsyCross: spatial sink selects and reports its real speaker layout
+- Console: health, heal, info, goto, bring and freeze act on the selection
+- Results screen: count strafe and jump-back distance under the alternate cameras
+- Text Size option for subtitles, memos and messages (100-150%)
+- PsyCross: warn when a requested surround layout is refused
+- Merge cloud session claude/beautiful-edison-8iajdy
+- UI Transition Aspect Ratio Fix
+- Floatstinger Hyperblaster audio fix
+- Post-FMV Cutscene Fast-Forward Fix
+- Console fmv: discard the movie's runtime from the game clock too
+- PsyCross: lighthouse glow fills follow the Hor+ stretch
+- PsyCross: discrete speaker channels for surround output
+- PsyCross: stop re-queueing stale audio buffers in the spatial sink
+- PsyCross: real positional audio on the software SPU surround path
+- PsyCross: real extension check for the multichannel fallback
+- SCALE: scale the drawn bones, so it works on bosses too
+- Scaling dropdown, and Dithering split out of Filtering
+- Launcher: move the language flag down with the new row
+- Alt cams: Reverse walk/run no longer kills melee aim
+
+## beta-2026.09.29.1 -- 2026-09-29
+- Issue related to quick turn that could cause player to get stuck running in place has been fixed (thanks to - Many aspect ratio fixes for effects, such as the light after fighting floatstinger for sharing)
+- Added infinite ammo cheat (unlimited clip), console command infammo
+- NTSC-J: The title menu and inventory now show in the chosen language (Chinese or Japanese)
+- Added new console commands for functions that didn't exist as console commands, meaning they can be bound using the "bind" function. New commands:
+notarget [0|1]  - Enemies do not attack player
+freecam [0|1] - Toggle freecam mode
+collvis [0|1] - Collision visualizer debug tool
+fastforward [0|1] / ff - Make gameplay double speed
+wireframe [0|1] - Turn on wireframe mode
+notex [0|1] - turn on no texture mode
+Example: bind p "freecam; wireframe; notex" - Entering  this command will enable you to press p to toggle free cam with wireframe + no textures.
+
+Commit summaries: 
+- Movement freeze fix attempt 1
+- localization: no-subtitles text override mod for voiced lines
+- Console: type the punctuation bind needs, and commands for six menu-only cheats
+- docs: console punctuation, quoted bind lists, and the six new toggles
+- Infinite ammo cheat (console INFAMMO + Quick Options > Cheats)
+- NTSC-J: title menu and inventory in Japanese and Chinese
+- tools: the Chinese glyph finder behind lang_jpn_ui.inc
+- Capitalized Eugene's name
+
+## beta-2026.09.27.1 -- 2026-09-27
+- Launcher is now almost 100% translated in all places for all 9 additional languages
+- Added ability to select objects by clicking them while in the console. Hold tab with console open to hide the window and click a character in the scene to select it
+- Repurposed kill console command to work with selected npc (or player)
+- Added scale command to resize player, npcs, and props. Scales collision
+- Fixed positional audio spots from being able to play continuously past their original range
+- Added PC port credits after original credits (can be turned off with pccredits command)
+- Removed all of the randomly placed debug and cheat keys that were added during testing, see below bind command to restore what's wanted
+- Added bind (+ unbind / unbindall) commands so that you can bind console commands to custom keys, separate from other keybinds in the config. Multiple commands per key supported    
+- Fix free camera outdoors so that it doesn't display a void
+- Adjusted memory card load so that other regions' saves can be loaded. You can load PAL or NTSC-J Duckstation saves just by renaming the MCD to 0 or 8 and putting it in gamedata\save
+- Save editor tool built into website at https://sh1pc.com/savetool.html - works with port or emulator saves 
+- Stopped excess save files from being created PC, now only 0.MCD and 8.MCD are ever written as they are the only ones used. 
+- PC Options and Quick Menu now support non-English languages and are built into the localization helper file
+- Results screen now displays in every supported language
+- Updated Polish translation from rafalekkb
+
+Commit summaries:
+- docs: modding guide, sound section rewritten around the Audio tool
+- PC port credits block in the staff roll + ABOUT console command
+- Console object picking: click a character to select, SCALE to resize it
+- Document scene selection and SCALE in the console reference
+- SCALE now scales the hitbox too
+- Picking: props, TAB to click through the console, bigger character hit box 
+- SCALE: gate it properly, scale melee reach, keep the player's collision vanilla
+- Retire the cheat/tool debug keys, add a Starting map row to Quick Options
+- Custom key binds: bind / unbind / unbindall
+- Free camera: show the world outdoors; mod manager: unpack "name .zip"
+- tools: Silent Hill save converter (PSX / DuckStation <-> PC port cards)
+- memcard: PC saves get a Shift-JIS title and the real save icon
+- savecard: ask for the target disc instead of defaulting to USA names
+- kill acts on the selection, select nearest, retire the stale numpad keys
+- memcard: read saves under any region's name; new files follow the disc
+- PsyCross: memcard no-multitap + channel mapping + standard directory writes
+- docs: save format notes for no-multitap and standard directory writes
+- Positional SFX loops keep attenuating after their caller stops updating
+- savecard: save editor (flags, inventory, position, stats, slot order)
+- Audio tool: the Sound ids column now matches how the engine picks a sample
+- savecard: version the script URLs so hosts serve fresh copies after an update
+- localization: one translation file with PC Options, Quick Options and Controls
+- savecard: clearer flag editing, Hyper Blaster colour
+- localization: Russian review file pre-filled from the Team Raccoon disc
+- Quick Options, Controls panel and confirm boxes follow the game language
+- Polish: the translator's revised pack, merged with the PC Options rows
+- Results screen translated in every language; Polish September pass
+- localization: results screen gets its own section in every template again
+- Polish: translator's wording for the results screen's melee-kills row
+- Launcher: translate the rest of the UI into all nine languages
+
+## beta-2026.09.19.1 -- 2026-09-19
+- Fixed Alessa antique shop cutscene and Lisa cutscene so that proper dream blur effect applies, intensity can be controlled in Quick Menu
+- Allowed binding of Swap Shoulder to Controller
+- Added controller icons in quick menu for navigation (visible based on last used device)
+- Added option in quick menu to disable DPAD for movement
+
+Commit summaries:
+- PsyCross: feedback captures read the scene target (Alessa/Lisa soft-focus, dream blur)
+- Swap Shoulder can be bound to a controller button
+- PsyCross: scene-scratch capture carries the mask bit (Alessa/Lisa soft focus)
+- OT0 sanitizer walks the whole chain (Alessa/Lisa soft focus was never drawn)
+- PsyCross: [SCRATCHDBG] scene-scratch composite trace
+- PsyCross: [SCRATCHDBG] whole-rect counts
+- PsyCross: mid-pass capture restores the vertex array (Alessa/Lisa soft focus)
+- Revert "OT0 sanitizer walks the whole chain" -- misdiagnosed
+- PsyCross: soft focus spans the widened frame and obeys dream_blur
+- PsyCross: dream_blur_strength scales the Alessa/Lisa soft focus
+- Controls panel: Quick Options row (keyboard + controller)
+- Quick options: cancel pages back on the nav row, hold closes; D-pad row
+- Quick options: page back / hold-to-close is Circle (B), not the cancel set
+- Quick options: D-pad icons on the page row after controller input
+- Disable D-pad for movement: keep the D-pad in the quick options overlay
+- OTS shoulder swap: log only, no on-screen toast
+
+## beta-2026.09.18.2 -- 2026-09-18
+- Fixed black screen in various scenarios when on OpenGL with AA
+
+Commit summaries:
+- PsyCross: std headers outside the _WIN32 block (Linux/macOS CI build fix)
+- PsyCross: MSAA resolve keeps the DRAW framebuffer (black pickup/save screens on GL)
+
+## beta-2026.09.18.1 -- 2026-09-18
+- Fixed distant fog rendering so that object outlines are no longer visible
+- Snowflakes greatly improved and more faithful to the original
+- "Dream blur" effect restored for loading screen, certain cutscenes, and anywhere else it is used. Turn off in the quick menu or with dreamblur console command
+- Cleaned up a lot of spam logging
+- Reworked SFX replacements (Mod Manager > Audio > Sound Banks), now the tools in the mod manager automatically detect all duplicate VABs an audio file is in, and will let you replace the sound in all of them at once. Video guide coming soon
+- SFX Editor now plays replacement audio instead of original after replacing audio
+- Controls: In Game menu to adjust controls, can adjust either classic or alternate camera controls depending on which you are in when the menu is opened
+- Controller Support: Added probes for controllers, if your controller doesn't work please send me a log after running the game with it connected and I will fix
+- Split Head:  Fixed glitchy saliva and issues that could break the boss fight. Background SFX now stops appropriately before Alessa scene
+- Cutscenes now locked to 60 FPS like they used to be
+- Added additional support for Steam Controller
+- Fixed regression where pillarboxing was in ending cutscene always
+- Minimap: Changed behavior so that it is hidden unless you are changing settings, have the map, or have the setting on to show it regardless of the map
+- Quick Heal: Finally fixed healing with no health items (thought this was fixed already, my bad)
+- Fixed parts of other areas showing in boss arenas
+- Save/Load: Made mouse input less trigger happy, easier to navigate without accidentally loading a save
+- Fixed certain effects so they take up the whole screen in widescreen
+- Adjusted Harry running loading screen so that it always lasts at least a couple of seconds, configurable with LOADMIN command
+- Cleaned up quick menu to make it more user friendly to navigate
+- Fixed latent memory bug in sewers that caused crashes on certain platforms
+
+Commit summaries:
+- Texture packs: log one line per page composed, and stop dropping upscaler names
+- Add [SLOWFRAME]: say which phase of a stalled frame took the time
+- Port the two latent memory bugs the Android crash handler caught
+- Publish the 3D-world frame class, and carry v0 fog on character triangles
+- Bump PsyCross: fog eases into full instead of leaving a residue or a wall
+- Console VOIDPROBE: arm the renderer's void/fog readback and print the game-side values
+- VOIDPROBE: mirror the arm line into the log, and record game/sys state with it
+- Fog: objects were fogged with a different formula from the world they stand in
+- Bump PsyCross: Steam Controller and Steam Deck pad support
+- Bump PsyCross: Steam Controller ownership diagnostic
+- Split Head: the eat death never reached Game Over above 30fps, and the blood drops spawned per frame
+- Bump PsyCross: fog ease lands by 0.95 with a sub-half-unit snap; VOIDPROBE reads the window without an internal target
+- Audio tool: a replaced sound is offered to every other bank that carries it
+- Bump PsyCross: VOIDPROBE samples the full frame height
+- Bump PsyCross: VOIDPROBE samples every pixel
+- Audio tool: save is one dialog, and a second round of edits merges into the first
+- Ending cutscene no longer pillarboxes: the palette-protect flag is not a 2D screen
+- Bump PsyCross: fog colour-space snap; VOIDPROBE real histogram
+- Fog: cull world and object faces on the nearest vertex so the drawn world ends beyond full fog
+- PsyCross: smooth dead zone around the fog colour
+- PsyCross: revert the fog dead zone (flattened mid fog into a wall, crushed inventory item shading)
+- PsyCross: plain PSX fog mix, easing curve and colour snaps removed
+- PsyCross: step to the void at 97% fog
+- PsyCross: two-phase VOIDPROBE
+- Item TMDs: zero p1, p2 and pad2 on the GT3 emitters
+- Wide drawer: GT3 carries v0 fog in pad2 with the marker
+- PsyCross: VOIDPROBE frame dump
+- PsyCross: VOIDPROBE dump build fix
+- PsyCross: untextured prims draw their vertex colour exactly (fog void fix)
+- Log cleanup: drop CUTDIAG, PERF every 30 s, silent SFX override probes
+- Interior cell gate samples five points per cell, not the centre (from ios-port cd43e3862)
+- Texture_Get: debugStr is 13 bytes, the missing-TIM path writes [12] (from ios-port 64206b223)
+- Sidestep: hold works under 2D controls, held steps keep travelling, taps age at 30 Hz
+- PsyCross: loop stop reaches the live SPU engine; libmcrd fopen check
+- Revert "Sidestep: hold works under 2D controls, held steps keep travelling, taps age at 30 Hz"
+- Revert "Interior cell gate samples five points per cell, not the centre (from ios-port cd43e3862)"
+- PsyCross: back out the SPU loop-stop routing
+- PsyCross: drop the unused SPUCore loop-stop method
+- Split Head: the mouth strands' endpoint table was 48 bytes short
+- Split Head: a bite Harry escapes ends the eat and the fight resumes
+- [WALL-HIT] probe: once per wall face, repeat after 30 s
+- Minimap: hidden until the area map is found, unless the quick menu is on its settings
+- Split Head: a bite that registers takes Harry; escape only by clearing the mouth first
+- In-game controls panel: rebind keyboard, mouse and controller from Options > Controller Config
+- Split Head: Game Over after the eat actually fires; the kill key kills the boss
+- Keybind panel: nothing drawn behind it; reachable from a new quick menu Controls page
+- Split Head: remove the bite fallback; it froze Harry in the eat
+- Keybind panel: fixed layout rect, and no old controls screen on the way out
+- Boss arenas (map1_s05, map7_s03) draw exactly the player's cell again
+- [QUICKHEAL] log every use with the slot and the live inventory
+- Quick heal: never spend the empty slot (u8 vs NO_VALUE comparison)
+- Quick menu and randomizer panel: one mouse click acts once
+- Snow flakes: draw the sprite box, not half of it
+- PsyCross: additive sprite edges fade by texture coverage (round snow flakes)
+- FMV: stop XA and lingering SFX voices before a movie plays
+- FMV: key the pre-movie audio stop to the Alessa scene only
+- Save list clicks, controls-exit flash, cutscene frame gate
+- Dream screen blur restored, with a switch
+- Dream blur: fills the window, and lands in the quick menu
+- Carousel scene effects fill widescreen
+- Audio tool: Play plays a staged replacement before the bank is saved
+- map7_s03: lift the ending's framebuffer-store guards
+- Audio tool: re-replacing a sound ticks the banks that hold your earlier edit of it
+- PsyCross: widen feedback strips in the UI pass only
+- Audio tool: compare against the real disc extract, and edit either the pristine or the edited bank
+- Loading-screen trail follows the PS1 loop exactly
+- Loading screen visuals step on a console-length frame clock
+- Revert "Loading screen visuals step on a console-length frame clock"
+- Loading trail: short, sharp ghost as on real hardware
+- PsyCross: loading-trail ghost strength default 0.65
+- Harry loading screen: console-paced jog and a 2.5 s minimum
+- Harry loading screen defaults: LOADPACE 2, LOADMIN 3 s
+- PsyCross: sprites ending on the page edge keep their last texel
+- Loading screen: no per-pixel flashlight on Harry; fbdamp 0.8
+- Loading screen minimum time is a config option (load_screen_min)
+- diag: [GREYFRAME] tag each frame for the grey-flash detector
+- Quick options: split the long pages, one text size, clearer page row
+- PC Options: take Dream Blur back out; it lives in the quick menu only
+- Quick options: action rows left-aligned with the option labels
+- Quick options: Edit Keybinds centred at the bottom of Controls
+- Quick options: Spawn draws like any other row
+- diag: [PANELMISS] arm the controls panel for the present-time check
+- PsyCross: swap interval only on change; [PANELMISS] live line
+- PsyCross: native GL always draws the scene offscreen (grey flash, panel blink)
+- Quick options: F10 can no longer strand the controls panel on screen
+- PsyCross: loading-screen blur (fbdamp) defaults to 0.7
+
+## beta-2026.09.11.1 -- 2026-09-11
+- Fixed Rock Drill and Chainsaw attacks not working
+- Fixed sound replacement mods not playing at right pitch in some cases
+- Restored menus to 60 FPS limit as letting them go higher seemed to cause issues. You can put 'menu_fps_unlock = 1' in your config to unlock them again.
+- Fixed issues that would prevent Linux builds from compiling
+
+Commit summaries:
+- Bump PsyCross: whole-bank sound mods play at the right pitch again
+- Rock drill and chainsaw: the attack input was dropped at PC frame rates
+- Menus run at 60fps again, the rate the PSX ran them at
+- CI: the optional ffmpeg header step can no longer hang the Linux build
+- CI: bound the apt install step too, and one Linux run per branch
+
+## beta-2026.09.10.1 -- 2026-09-10
+- Fixed rain effect being oddly slanted in certain conditions
+- Fixed SFX mods like weapon sound replacements so that they work again
+- Set weather back to 60hz by default and added option in quick menu and PC options to set it back to 30hz
+- Fixed PC options pages so none run off the screen
+- Can now have more than one text override file and multiple text override mods installed at once (check the modding guide under docs for details)
+- Fixed issue where real game would show real gameplay frames in the background after warm reset (may not be fully fixed, needs testing)
+- Fixed launcher not showing real resolutions like 2560x1440 and instead showing DPI resolutions
+- You can now select custom experimental builds in the launcher under "Build Settings" - downloading these will replace the current installed build until you switch it back. The experimental builds will contain test features not in the main branch, but they also may never be finished.
+
+Commit summaries:
+- Release script: -Name publishes a custom opt-in build; launcher lists it under "Custom builds"
+- Launcher: custom builds update within their own name, never across mods or into beta
+- docs: document the text_overrides system in the modding guide
+- Text overrides: several text mods at once, mod-list order settles a conflict
+- Release script: custom builds leave the launcher out unless -WithLauncher
+- Rain: the fence clamp moved the streak's head without its tail (issue #134)
+- TEMP [RAINSLANT] probe: dump the terms behind a leaning rain streak (issue #134)
+- [RAINSLANT] probe rewritten so it actually fires, and it now samples the draw too
+- [RAINSLANT] probe v3: spend the budget on the seconds that show the artifact
+- Bump PsyCross: sound replacements work under the software SPU
+- [RAINSLANT] probe: measure the streak in SCREEN PIXELS, where the artifact is
+- Rain: a drop that lands on grating smeared with the camera (issue #134)
+- Fix the main menu drawing over the last gameplay frame
+- Launcher: 1440p missing from the resolution list on scaled displays
+- PC Options: a Weather Rate row for the 30/60 Hz weather simulation
+
 ## beta-2026.09.08.3 -- 2026-09-08
+- Fixed regression where fog had sudden hard edge instead of gradient
+- Fixed mod manager issue where it would prompt that you were overwriting files when it was just due to one mod being higher priority than another
+
+Commit summaries:
 - xa_wav.h: include stddef.h for size_t (Linux/macOS build fix)
-- Open-world island merging: school 1F hall + lobby share one walkable space
-- openworld: skip header relocation when the same DLL image comes back
-- openworld: courtyard island, vertical offsets, swinging door leaves
-- openworld: mirrored leaves, yard nudge, backdrop cut fix, camera rects, weather, north corridor
+- Mod Manager: no "your file" prompt when a higher-priority mod outranks another mod's copy
+- Bump PsyCross: drop the fog snap-to-full (the fog "wall" got harder)
+
+## beta-2026.09.08.2 -- 2026-09-08
+- Fixed support for additional voiced dialog that wasn't originally in the game (tested with locked door text)
+Commit summary: Text-box voice files were mixed into a switched-off CD input
+
+## beta-2026.09.08.1 -- 2026-09-08
+- Mod Manager: Implemented voice (XA) replacements, can be replaced with WAV and mod manager has built in viewer, editor, voice recorder, and mod maker. Fan dubs have never been easier to make. Let me know if you have any questions. (Audio > Voices in Mod Manager)
+- In addition to voice replacements, it is now possible to add voices to lines that never had them. Some things may not work yet and it still needs testing, but these are all listed in a separate tab in the voice editor.
+- Map editor has been updated to support triggers/flag editing and will also display 3D models. Will be posted in Discord.
+
+Commit summaries:
+- xa: voice line replacements from gamedata/load/XA
+- launcher: Voices (XA) tool for voice mods and fan dubs (2026.9.7.1)
+- docs: document trigger/flag editing in the TrenchBroom guide
+- Voice files for unvoiced text boxes (load/XA/msg_<KEY>.wav)
+- Launcher: Voices tool lists text boxes for msg_<KEY>.wav files
+- Launcher: no space before punctuation in the text-box list
+- Launcher: subtitle text and key on the disc voice-line list
+- Voice WAV overrides for the software SPU XA player too
+- Resample loose voice WAVs to 37800 Hz for the software SPU
+- Launcher: record and import voice files at the disc's 37800 Hz
+- Launcher: Voices tool picks the disc and shows the script in its languages
+- Launcher: "Create voice mod" packs load/XA into a mod and hands it to the Mod Manager
+- Launcher: Voices tool tells mod-placed files from the user's own; packing stops at the zip
+- PsyCross -> 5d320bc ([PGXPCLIP] probe); Flashlight self-shadow task doc
 
 ## beta-2026.09.06.2 -- 2026-09-06
 - Fixed issue where Harry would get back up very quickly when breaking out of a grab attack

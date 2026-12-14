@@ -4,10 +4,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #include "game.h"
 #include "main/fileinfo.h"
 #include "pc_config.h"
+#include "pc_big_lm.h"
 #include "pc_loose_files.h"
 #include "pc_sfx_override.h"
 #include "sh_log.h"
@@ -80,6 +82,14 @@ static short* SfxOverride_LoadWav(const char* path, int* outCount, int* outRate)
     *outCount = 0;
     if (outRate != NULL) *outRate = 0;
 
+    /* Up to four names are tried per sample and most do not exist; the slurp
+     * logs every failed open, which filled the log with one warning per
+     * missing name. Probe silently first, as the texture loader does. */
+    {
+        FILE* chk = Pc_LooseFOpen(path, "rb");
+        if (chk == NULL) return NULL;
+        fclose(chk);
+    }
     d = Pc_LooseSlurp(path, &size);
     if (d == NULL)
     {
@@ -307,6 +317,11 @@ static unsigned char* SfxOverride_LoadBank(const char* bank, long* outSize)
     *outSize = 0;
     snprintf(path, sizeof(path), "gamedata/load/SND/%s.VAB", bank);
 
+    {
+        FILE* chk = Pc_LooseFOpen(path, "rb");
+        if (chk == NULL) return NULL;
+        fclose(chk);
+    }
     d = Pc_LooseSlurp(path, outSize);
     if (d == NULL)
     {
@@ -359,6 +374,55 @@ static const unsigned char* SfxOverride_BankSample(const unsigned char* d, long 
         return NULL;
     }
     return d + bodies + running;
+}
+
+/* One tone of a bank that is not loaded, read from the disc and decoded: for
+ * a port feature that needs a sound outside the map whose bank holds it. The
+ * rate is the one the given note plays the tone at. Caller frees. */
+short* Pc_SfxOverride_DiscTone(int fileIdx, int prog, int tone, int note, int* outCount, int* outRate)
+{
+    extern unsigned char* Pc_IlmPreview_ReadFile(int idx, int* outSize);
+    int                   size = 0, slot = 0, i, len = 0, programCount, vag, center, shift;
+    unsigned char*        d;
+    const unsigned char*  t;
+    const unsigned char*  body;
+    short*                pcm = NULL;
+
+    *outCount = 0;
+    *outRate  = 44100;
+    d = Pc_IlmPreview_ReadFile(fileIdx, &size);
+    if (d == NULL)
+    {
+        return NULL;
+    }
+    if (size >= 32 + (128 * 16) && d[0] == 'p' && d[1] == 'B' && d[2] == 'A' && d[3] == 'V' && prog >= 0 && prog < 128 &&
+        tone >= 0 && tone < 16)
+    {
+        programCount = (int)(short)(d[18] | (d[19] << 8));
+        /* Tones are stored for the programs that have any, in order. */
+        for (i = 0; i < prog; i++)
+        {
+            if (d[32 + i * 16] != 0)
+            {
+                slot++;
+            }
+        }
+        if (slot < programCount && 32 + (128 * 16) + (slot + 1) * 16 * 32 <= size)
+        {
+            t      = d + 32 + (128 * 16) + slot * 16 * 32 + tone * 32;
+            center = t[4];
+            shift  = t[5];
+            vag    = (int)(short)(t[22] | (t[23] << 8));
+            body   = SfxOverride_BankSample(d, size, vag, &len);
+            if (body != NULL)
+            {
+                pcm = SfxOverride_DecodeAdpcm(body, len, outCount);
+                *outRate = (int)(44100.0 * pow(2.0, ((note - center) * 128 + shift) / (12.0 * 128.0)));
+            }
+        }
+    }
+    free(d);
+    return pcm;
 }
 
 void Pc_SfxOverride_OnBankLoaded(const void* vabHeader, int spuBase, int discSector)

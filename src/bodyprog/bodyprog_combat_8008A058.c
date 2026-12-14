@@ -1,5 +1,8 @@
 #include "game.h"
 #ifdef SH_PC_PORT
+#include "pc_pick.h"
+#endif
+#ifdef SH_PC_PORT
 #include "sh_log.h"
 #endif
 #include "inline_no_dmpsx.h"
@@ -17,6 +20,62 @@
 #include "main/fsqueue.h"
 #ifdef SH_PC_PORT
 #include <math.h>
+
+/* An attract demo replays input recorded on the PSX, stepped at the recorded
+ * frame times. The port's combat changes below exist for PC frame rates and
+ * free aim; in a demo each one changes who lands a hit when, and the fight
+ * plays out differently from the recording (Harry losing fights the PSX wins). */
+#define PC_DEMO_ACTIVE() ((g_SysWork.sysFlags & SysFlag_DemoActive) != 0)
+
+/* Melee reach is tested once per retail frame (1/30 s of game time), not once
+ * per PC frame, sweeping from where the weapon was at the last test. Retail's
+ * own rules then hold at any frame rate: a blunt swing ends on its first hit,
+ * a blade hits on every test with damage scaled by how far the swing moved
+ * since the last one (the scaler below), and the hurt sound, knockback and
+ * first-hit bonus come as often as on the PSX. Tested on every PC frame, a
+ * blade landed dozens of small hits per swing at 144 fps, each with its sound
+ * and push, and the chainsaw and drill did several times retail's damage.
+ * The first test of a swing and the end of its window always run. */
+static s32 s_pcMeleeAcc[1 + NPC_COUNT_MAX];
+
+static int Pc_MeleeStepDue(const s_SubCharacter* chara, int first, int last)
+{
+    s32* acc;
+
+    if (PC_DEMO_ACTIVE())
+    {
+        return 1;
+    }
+    if (chara == &g_SysWork.playerWork.player)
+    {
+        acc = &s_pcMeleeAcc[0];
+    }
+    else if (chara >= g_SysWork.npcs && chara < &g_SysWork.npcs[NPC_COUNT_MAX])
+    {
+        acc = &s_pcMeleeAcc[1 + (chara - g_SysWork.npcs)];
+    }
+    else
+    {
+        return 1;
+    }
+
+    if (first)
+    {
+        *acc = 0;
+        return 1;
+    }
+    *acc += g_DeltaTime;
+    if (*acc < TIMESTEP_30_FPS && !last)
+    {
+        return 0;
+    }
+    *acc -= TIMESTEP_30_FPS;
+    if (*acc < 0 || *acc >= TIMESTEP_30_FPS)
+    {
+        *acc = 0;
+    }
+    return 1;
+}
 #endif
 
 s16 D_800AFD1C[] = // Used by `func_8008A3E0`.
@@ -38,10 +97,26 @@ u32 func_8008A058(s32 arg0) // 0x8008A058
 {
 #ifdef SH_PC_PORT
     /* On PC, gte_ldlzc(arg0) would dereference arg0 as a pointer (broken macro).
-     * func_80080540 returns (x^2+y^2+z^2)>>12; multiply by 4096 restores the square,
-     * and sqrtf gives the Q12 magnitude. Result matches the GTE LZCS/LZCR table lookup. */
-    if (!arg0) return 0;
-    return (u32)sqrtf((float)arg0 * 4096.0f);
+     * The retail body below, with the GTE leading-zero count done directly: the
+     * SQRT table has 8 bits of input, so the result is coarser than a float
+     * sqrt, and hits (the knockback direction is normalised by it) only land
+     * where retail's do with the same rounding. */
+    extern short SQRT[];
+    u32 a = (u32)arg0;
+    s32 zeros;
+    s32 idx;
+    s32 shift;
+    s32 tab;
+
+    if (arg0 <= 0)
+    {
+        return 0;
+    }
+    zeros = __builtin_clz(a) & 0x1E;
+    idx   = (zeros >= 24) ? (s32)(a << (zeros - 24)) : (s32)(a >> (24 - zeros));
+    tab   = SQRT[idx - 64];
+    shift = (zeros - 18) >> 1;
+    return (shift >= 0) ? (u32)(tab >> shift) : (u32)(tab << -shift);
 #else
     register s32  temp_t0 asm("t0");
     register u32  var_t1 asm("t1");
@@ -142,7 +217,7 @@ s32 func_8008A0E4(s32 arg0, s32 weaponAttack, s_SubCharacter* chara, VECTOR3* po
      * FadeInStart/FadeInSteps only during that post-load reveal -- never in normal
      * gameplay (which rests at None) and never for a text box -- so this suppresses
      * exactly the transition window and nothing else. */
-    if ((g_Screen_FadeStatus & 0x7) >= ScreenFadeState_FadeInStart)
+    if (!PC_DEMO_ACTIVE() && (g_Screen_FadeStatus & 0x7) >= ScreenFadeState_FadeInStart)
     {
         return NO_VALUE;
     }
@@ -192,36 +267,6 @@ s32 func_8008A0E4(s32 arg0, s32 weaponAttack, s_SubCharacter* chara, VECTOR3* po
 
     chara->field_44.field_2 = weaponAttack;
 
-#ifdef SH_PC_PORT
-    /* Re-arm the one-hit-per-swing latch on a genuinely new swing.
-     *
-     * Confirmed by [PLRDMG] against a Puppet Nurse: the first knife hit lands
-     * (sp14=0x0, dmg=132) and every hit after it reads sp14=0xFFFFFFFF, dmg=0,
-     * across eight separate swings. Against the PLAYER sp10 is -1, so
-     * `sp14 |= sp10` sets every bit, and neither clearing branch below ever runs
-     * for this attacker: it registers only inside its attack state, so no call
-     * lands on an anim with the active bit low, and field_0 stays 1 once set, so
-     * the swing-start branch never fires either.
-     *
-     * A new swing is what actually matters, and the animation states it: either
-     * the status changed, or the clock restarted. Tracked in the struct's
-     * existing padding, so nothing grows. Within a swing the status holds and
-     * time only advances, so this cannot fire mid-swing -- the player's melee,
-     * which the existing path already handles correctly, is untouched. */
-    {
-        u8 animSt = (u8)modelAnim->status;
-        u8 animTm = (u8)FP_FROM(modelAnim->time, Q12_SHIFT);
-
-        if ((u8)chara->field_44.__pad_5[0] != animSt ||
-            (u8)chara->field_44.__pad_5[1] > animTm)
-        {
-            chara->field_44.field_8 = 0;
-        }
-
-        chara->field_44.__pad_5[0] = (s8)animSt;
-        chara->field_44.__pad_5[1] = (s8)animTm;
-    }
-#endif
 
     if (!(modelAnim->status & (1 << 0)))
     {
@@ -784,7 +829,7 @@ s32 func_8008A3E0(s_SubCharacter* chara) // 0x8008A3E0
                      * body shot lands + blood spawns where aimed. Scoped tightly
                      * to this one trace so enemy attacks / LOS keep the original
                      * tight hitbox. */
-                    { extern s32 g_PcBulletHitActive; g_PcBulletHitActive = (chara == &g_SysWork.playerWork.player); }
+                    { extern s32 g_PcBulletHitActive; g_PcBulletHitActive = (chara == &g_SysWork.playerWork.player) && !PC_DEMO_ACTIVE(); }
 #endif
                     temp = Ray_CharaTraceQuery(&D_800C4728, &chara->field_44.field_18, &chara->field_44.field_48[0], chara);
 #ifdef SH_PC_PORT
@@ -855,32 +900,6 @@ s32 func_8008A3E0(s_SubCharacter* chara) // 0x8008A3E0
             if (temp_s1 == 1)
             {
                 sp58 = 0;
-#ifdef SH_PC_PORT
-                /* Blade-weapon damage scaler. PSX added (sp28 - i)/(var_a0*4)
-                 * EVERY overlap frame, where sp28 is the current anim time and
-                 * `i` the previous frame's swept position, so each term is the
-                 * per-frame sweep (∝ g_DeltaTime). The PC once-per-swing guard
-                 * (func_8008B714) applies just ONE frame, so the dt-sized term
-                 * left player blades doing almost no damage at high fps. The PSX
-                 * sum telescopes to the FULL window length: Σ(sp28-i) = sp2C -
-                 * var_s0_2, so the fps-independent single-hit value is
-                 * (sp2C - var_s0_2)/(var_a0*4) == Q12(0.25), INDEPENDENT of where
-                 * in the swing the hit lands. (Using the partial sp28-var_s0_2
-                 * here made a hit that landed at window-open — e.g. the 1st of the
-                 * knife's two slashes — deal ~0 while the 2nd, landing later, hit.)
-                 * Applies to ENEMIES too, which it originally did not.
-                 * "Enemy balance left as-is" sounded conservative but it left
-                 * enemy blades with the identical defect: a Puppet Nurse knife
-                 * measured base=102400 arriving as dmg=132, because sp5C came
-                 * out around 5 -- one frame's sweep at PC frame rates -- and
-                 * D_800AD4C8[57].field_10 == 1 puts that attack in exactly the
-                 * class scaled by it (func_8008B714 multiplies by this when
-                 * field_10 == 1). Enemies whose attacks are not field_10 == 1
-                 * skip the multiply entirely, which is why only the nurse's
-                 * knife read as doing nothing while everything else hurt.
-                 * The grab drain is a separate path and was never affected. */
-                sp5C = (var_s0_2 < sp2C) ? (sp2C - var_s0_2) / (var_a0 * 4) : 0;
-#else
                 if (i < sp28)
                 {
                     sp5C = (sp28 - i) / (var_a0 * 4);
@@ -889,7 +908,6 @@ s32 func_8008A3E0(s_SubCharacter* chara) // 0x8008A3E0
                 {
                     sp5C = 0;
                 }
-#endif
             }
             else
             {
@@ -897,6 +915,17 @@ s32 func_8008A3E0(s_SubCharacter* chara) // 0x8008A3E0
                 sp5C = 0x1000;
             }
 
+#ifdef SH_PC_PORT
+            if (!Pc_MeleeStepDue(chara, sp10 == 2, sp18 != 0))
+            {
+                if (sp10 == 2)
+                {
+                    func_8008B15C(chara);
+                    sp10 = 3;
+                }
+                goto pc_melee_hold;
+            }
+#endif
             if (sp10 == 2)
             {
                 func_8008B15C(chara);
@@ -1024,6 +1053,9 @@ s32 func_8008A3E0(s_SubCharacter* chara) // 0x8008A3E0
             chara->field_44.field_24[2].vy = sp70;
             temp_v0_12->field_18.vz       = sp74;
             chara->field_44.field_24[2].vz = sp74;
+#ifdef SH_PC_PORT
+        pc_melee_hold:;
+#endif
         }
 
         if (sp18 != 0)
@@ -1430,6 +1462,16 @@ s32 func_8008B714(s_SubCharacter* attacker, s_SubCharacter* target, VECTOR3* arg
     s32         z2;
     s_800AD4C8* temp_fp;
 
+#ifdef SH_PC_PORT
+    /* Console NOCOLLIDE: attacks pass straight through. The ray/hit-volume
+     * queries already skip a phased character (they share
+     * Collision_CollidableCharasGet), so this covers whatever resolves to an
+     * attack without a ray -- grabs and proximity hits. 0 is "connected with
+     * nothing", which is what the caller at ~2353 tests. */
+    if (Pc_Pick_IsNoCollide(target))
+        return 0;
+#endif
+
     weaponAttack = (u8)attacker->field_44.field_2;
     temp_fp      = &D_800AD4C8[weaponAttack];
     offsetY       = temp_fp->field_10;
@@ -1660,64 +1702,11 @@ s32 func_8008B714(s_SubCharacter* attacker, s_SubCharacter* target, VECTOR3* arg
             break;
     }
 
-#ifdef SH_PC_PORT
-    /* One hit per swing per target. The per-swing already-hit bitmask
-     * (sp14 & sp10, reset at swing start in func_8008A0E4) is computed
-     * above but PSX applied base damage unconditionally. At 30fps the
-     * active-hitbox window is only a couple frames so that read as a
-     * single hit; on PC the window spans the whole swing, so this
-     * re-applies damage AND knockback every frame for dozens of frames.
-     *
-     * This bites in BOTH directions:
-     *   - player -> enemy: enemies die in one swing and the hurt SFX
-     *     (e.g. PuppetNurse_DamageHandle, played every frame damage>0)
-     *     machine-guns.
-     *   - enemy -> player: Harry loses health every frame the enemy's
-     *     hitbox overlaps him (the player damage handler subtracts and
-     *     clears damage.amount per frame), so a single enemy swing does
-     *     ~Nframes x damage and N x knockback at high fps. For the player
-     *     target sp10 == NO_VALUE (-1), so (sp14 & sp10) == sp14 is a
-     *     valid "already hit this swing" test and sp14 |= sp10 latches it.
-     *
-     * Skip re-application once this target is already marked hit this
-     * swing, for either direction. Chainsaw/RockDrill are intentionally
-     * continuous-damage weapons (player-only) and stay exempt; enemies
-     * never wield them so the player-damage path is always gated. */
-    {
-        int _continuous =
-            weaponAttack == WEAPON_ATTACK(EquippedWeaponId_Chainsaw,  AttackInputType_Tap)      ||
-            weaponAttack == WEAPON_ATTACK(EquippedWeaponId_Chainsaw,  AttackInputType_Hold)     ||
-            weaponAttack == WEAPON_ATTACK(EquippedWeaponId_Chainsaw,  AttackInputType_Multitap) ||
-            weaponAttack == WEAPON_ATTACK(EquippedWeaponId_RockDrill, AttackInputType_Tap)       ||
-            weaponAttack == WEAPON_ATTACK(EquippedWeaponId_RockDrill, AttackInputType_Hold)      ||
-            weaponAttack == WEAPON_ATTACK(EquippedWeaponId_RockDrill, AttackInputType_Multitap);
-        /* Ranged guns fire their ENTIRE pellet spread in a single frame: in
-         * func_8008A3E0 the outer sweep cap sp38 == 1, so after the first call
-         * field_4 (sp40) exhausts and no further pellets emit. The shotgun's
-         * inner loop fires charaId (>1) pellets that frame, each a SEPARATE
-         * func_8008B714 hit on the same target — they must all count, unlike a
-         * melee hitbox re-applying across frames. The one-hit-per-swing guard
-         * wrongly zeroed pellets 2..N, cutting shotgun damage to ~1/pelletCount
-         * (Split Head needed 20-30 shots to open its mouth instead of ~5). It's
-         * fps-independent (one-frame burst), so exempting the guns is faithful;
-         * single-pellet guns (handgun/rifle, charaId==1) are unaffected. */
-        int _rangedGun =
-            weaponAttack == WEAPON_ATTACK(EquippedWeaponId_Handgun,      AttackInputType_Tap) ||
-            weaponAttack == WEAPON_ATTACK(EquippedWeaponId_HuntingRifle, AttackInputType_Tap) ||
-            weaponAttack == WEAPON_ATTACK(EquippedWeaponId_Shotgun,      AttackInputType_Tap) ||
-            weaponAttack == WEAPON_ATTACK(EquippedWeaponId_HyperBlaster, AttackInputType_Tap);
-        if ((sp14 & sp10) && !_continuous && !_rangedGun)
-        {
-            damageAmount = Q12(0.0f);
-            var_s7       = 0;
-        }
-    }
-#endif
 
 #ifdef SH_PC_PORT
     /* [MELEEDMG] diagnostic: player melee hit on an enemy. base = table damage
-     * (D_800AD4C8[weaponAttack].field_4); dmg = after the one-hit-per-swing guard.
-     * base>0 with dmg==0 and alreadyHit=1 means the per-swing bitmask zeroed it. */
+     * (D_800AD4C8[weaponAttack].field_4); dmg = what the hit deals. alreadyHit =
+     * this target is in the swing's hit mask (retail keeps the mask, not a guard). */
     /* The same numbers for a hit ON the player. The nurse knife reaches here with
      * a correct id (57/58) and a non-zero table damage (field_4 0x19/0x21), so if
      * the player still takes nothing this says which step drops it -- and if the
@@ -1895,6 +1884,10 @@ s32 func_8008B714(s_SubCharacter* attacker, s_SubCharacter* target, VECTOR3* arg
 
 s32 func_8008BF84(s_SubCharacter* chara, q19_12 angle, s_800AD4C8* arg2, s32 arg3) // 0x8008BF84
 {
+#ifdef SH_PC_PORT
+    q19_12           atkScale;
+    q19_12           tgtScale = Q12(1.0f);
+#endif
     s_SubCharacter*  chara1;
     s32              sp14;
     s32              sp18;
@@ -1980,6 +1973,17 @@ s32 func_8008BF84(s_SubCharacter* chara, q19_12 angle, s_800AD4C8* arg2, s32 arg
     sp40 = 0;
 
     var_s7           = chara->field_44.field_48[0].vy;
+#ifdef SH_PC_PORT
+    /* Console SCALE: a resized attacker swings from where its model reaches,
+     * so the attack point offset and the box around it scale with it. */
+    atkScale = Pc_Pick_CollScale(chara);
+    if (atkScale != Q12(1.0f))
+    {
+        sp34   = Q12_MULT_PRECISE(sp34,   atkScale);
+        var_fp = Q12_MULT_PRECISE(var_fp, atkScale);
+        var_s7 = Q12_MULT_PRECISE(var_s7, atkScale);
+    }
+#endif
     D_800C4788[1].vy = var_s7;
 
     temp_t4          = Q12_MULT_PRECISE(sp34, cosAngle) - Q12_MULT_PRECISE(var_fp, sinAngle);
@@ -2020,6 +2024,14 @@ s32 func_8008BF84(s_SubCharacter* chara, q19_12 angle, s_800AD4C8* arg2, s32 arg
     temp_v1   = *(u16*)&arg2->field_6;
     temp_a0_2 = *(u16*)&arg2->field_8;
     temp_a2   = *(u16*)&arg2->field_A;
+#ifdef SH_PC_PORT
+    if (atkScale != Q12(1.0f))
+    {
+        temp_v1   = Q12_MULT_PRECISE(temp_v1,   atkScale);
+        temp_a0_2 = Q12_MULT_PRECISE(temp_a0_2, atkScale);
+        temp_a2   = Q12_MULT_PRECISE(temp_a2,   atkScale);
+    }
+#endif
 
     var_v0    = (sp38 - sp44);
     temp_v0_7 = (sp3C - sp48);
@@ -2027,20 +2039,20 @@ s32 func_8008BF84(s_SubCharacter* chara, q19_12 angle, s_800AD4C8* arg2, s32 arg
 
     if (var_v0 < temp_v1)
     {
-        sp38 += *(u16*)&arg2->field_6 >> 1;
-        sp44 -= *(u16*)&arg2->field_6 >> 1;
+        sp38 += temp_v1 >> 1;
+        sp44 -= temp_v1 >> 1;
     }
 
     if (temp_v0_7 < temp_a0_2)
     {
-        sp3C += *(u16*)&arg2->field_8 >> 1;
-        sp48 -= *(u16*)&arg2->field_8 >> 1;
+        sp3C += temp_a0_2 >> 1;
+        sp48 -= temp_a0_2 >> 1;
     }
 
     if (var_v0_6 < temp_a2)
     {
-        sp40 += *(u16*)&arg2->field_A >> 1;
-        sp4C -= *(u16*)&arg2->field_A >> 1;
+        sp40 += temp_a2 >> 1;
+        sp4C -= temp_a2 >> 1;
     }
 
     if (chara == &g_SysWork.playerWork.player)
@@ -2094,10 +2106,26 @@ s32 func_8008BF84(s_SubCharacter* chara, q19_12 angle, s_800AD4C8* arg2, s32 arg
         D_800C47E8.vx = chara1->position.vx + chara1->collision.shapeOffsets.box.vx;
         D_800C47E8.vy = chara1->position.vy;
         D_800C47E8.vz = chara1->position.vz + chara1->collision.shapeOffsets.box.vz;
+#ifdef SH_PC_PORT
+        /* Reject range has to grow with whichever body got bigger, or the
+         * fine test below never runs for a scaled pair. */
+        tgtScale = Pc_Pick_CollScale(chara1);
+        {
+            q19_12 reach = (atkScale > tgtScale) ? atkScale : tgtScale;
+            if (reach < Q12(1.0f))
+                reach = Q12(1.0f);
+            if (Math_Distance2dGet(&chara->position, &D_800C47E8) >
+                Q12_MULT_PRECISE(Q12(3.0f), reach))
+            {
+                continue;
+            }
+        }
+#else
         if (Math_Distance2dGet(&chara->position, &D_800C47E8) > Q12(3.0f))
         {
             continue;
         }
+#endif
 
         temp_s1 = chara1->position.vx;
         var_v1  = chara1->position.vy;
@@ -2108,11 +2136,19 @@ s32 func_8008BF84(s_SubCharacter* chara, q19_12 angle, s_800AD4C8* arg2, s32 arg
 
         temp_s1 += temp_s0;
 
+#ifdef SH_PC_PORT
+        var_v1  += Q12_MULT_PRECISE(chara1->collision.box.top, tgtScale);
+#else
         var_v1  += chara1->collision.box.top;
+#endif
         temp_s2 += temp_s3;
 
         D_800C47C8[1].vy = var_v1;
+#ifdef SH_PC_PORT
+        temp_s3          = Q12_MULT_PRECISE(chara1->collision.cylinder.field_2, tgtScale);
+#else
         temp_s3          = chara1->collision.cylinder.field_2;
+#endif
 
         angle1 = ratan2(temp_s1 - posX, temp_s2 - posZ);
         temp_v0_6 = Math_Sin(angle1);
@@ -2156,8 +2192,13 @@ s32 func_8008BF84(s_SubCharacter* chara, q19_12 angle, s_800AD4C8* arg2, s32 arg
         temp_v0_8 = temp_t5 - coundZ;
 
         sp58    = chara1->position.vy;
+#ifdef SH_PC_PORT
+        temp_s6 = Q12_MULT_PRECISE(chara1->collision.box.height, tgtScale);
+        temp_s5 = Q12_MULT_PRECISE(chara1->collision.box.top,    tgtScale);
+#else
         temp_s6 = chara1->collision.box.height;
         temp_s5 = chara1->collision.box.top;
+#endif
 
         j   = sp58 - countY;
         temp_t2   = Q12_MULT_PRECISE(var_v1, cosAngle) - Q12_MULT_PRECISE(temp_v0_8, sinAngle);
@@ -2168,7 +2209,11 @@ s32 func_8008BF84(s_SubCharacter* chara, q19_12 angle, s_800AD4C8* arg2, s32 arg
             continue;
         }
 
+#ifdef SH_PC_PORT
+        temp_s3  = Q12_MULT_PRECISE(chara1->collision.cylinder.field_2, tgtScale);
+#else
         temp_s3  = chara1->collision.cylinder.field_2;
+#endif
         var_a1_2 = 0;
 
         if (temp_t2 < sp44)

@@ -1,5 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "pc_config.h"
+#include "pc_shader_looks.h"
+#include "lang_pack.h"
+#include "pc_title_style.h"
+#include "lang_text.h"
+#include "pc_binds.h"
+#include "pc_game_options.h"
+#include "pc_input_glyphs.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +14,7 @@
 #include <stddef.h>
 #include "xa_player.h"
 #include "sh_log.h"
+#include <SDL.h>
 
 static float PcCfg_ClampF(float v, float lo, float hi)
 {
@@ -19,17 +27,29 @@ s_PcConfig g_PcConfig = {
     .windowHeight   = 480,
     .fullscreen     = 0,
     .confineCursor  = 1, /* borderless/fullscreen pointer trap; alt-tab still releases it */
-    .disableCulling = 1,
+    .disableCulling = 0,
     .drawDistancePct = 100, /* 100 = vanilla ~61u; 200 doubles it (worth it with fog turned down) */
     .preloadChunks  = 1,
     .openworld      = 0,
     .vsync          = 0,
     .refreshRate    = 0,
     .fpsCap         = 30,
+    .weatherSimHz      = 60,   /* per-frame weather sim; 30 = the console's cadence */
     .cutsceneLineGapMs = 300,
+    .darkHarry         = 0,
+    .darkHarryAfkSec   = 300, /* five minutes */
+    .darkHarryDistance = 14,
+    .darkHarryX        = 0,   /* unset: see dark_harry_x */
+    .darkHarryZ        = 0,
+    .msgVoiceTailMs    = 1000, /* added text-box voices hold 1s past the clip */
     .skipIntros     = 0,
     .showConsole    = 0,
-    .psxDither      = 1, /* 0=off, 1=PSX dither, 2=bilinear */
+    .psxDither      = -1, /* -1 = absent; see the dithering/texture_filter migration */
+    .dithering      = 1,  /* PSX ordered dither on, the long-standing default */
+    .ditherResolution = 480,
+    .textureFilter  = 0,  /* point sampling */
+    .scaling        = 2,  /* bilinear: what the present blit always did */
+    .imageAdjustScope = 1, /* world frames only; menus and FMVs left alone */
     .widescreenMode  = 1, /* 0=pillarbox, 1=Hor+ (default, no bars + correct proportions), 2=stretch */
     .menuPillarbox   = 1, /* 1=pillarbox 2D screens (black bars), 0=stretch to fill */
     .allowLooseFiles = 0, /* 0=disc image only, 1=scan gamedata/load/ first */
@@ -41,12 +61,17 @@ s_PcConfig g_PcConfig = {
     .texpackLazyMs = 4, /* per-frame wall-clock budget for the on-demand pack composer (pop-in speed vs frame cost) */
     .dumpTextures = 0, /* 1=write every decoded texture upload to gamedata/dump/ as a pack-named PNG (modding aid) */
     .attractDemos = 1,
-    .menuFpsUnlock = 1, /* menus/map/puzzles follow fps_cap; inventory and cutscenes do not */
+    .menuFpsUnlock = 0, /* PSX menu cadence: one vblank, 60fps. Opt in to follow fps_cap.
+                         * Cursor and repeat speeds on those screens are per-frame, so a
+                         * 240Hz menu moved them four times too fast (reported). */
     .lowHealthGlow = 0, /* 1=pulsing red edge glow below 20 hp (SH2 remake style); off by default */
-    .bulletDecals = 0, /* 1=bullet-hole decals at player gunshot impacts (gamedata/decal.png); off by default */
+    .bulletDecals = 0, /* 1=bullet-hole decals at player gunshot impacts (gamedata/image/decal.png); off by default */
+    .gamepadIcons = GLYPH_SET_AUTO,
     .globalCharaPool = 1, /* 1=all chara assets resident PC-side + chara_global.dll AI backfill (SPAWN anything anywhere) */
-    .wholeMapExteriors = 0, /* EXPERIMENTAL: texture+draw every exterior chunk (whole town visible; heavy with fog weakened) */
+    .worldVisibility = 1,
+    .wholeMapExteriors = 2, /* auto: whole town drawn while fog_strength < 1.0, the only time it can be seen */
     .usePgxp        = 0, /* 0=affine textures (PSX look), 1=PGXP perspective correct (WIP) */
+    .pgxpSnow       = 1,
     .itemDepthProbe = 0, /* 1=one-shot [ITEMDEPTH] depth dump per item-screen entry (diagnostic) */
     .charaPrimProbe = 0, /* 0=off, else e_CharaId to trace: one-shot [CHARAPRIM] per-model submit/reject dump */
     .psxPolySizeCull = 1, /* 1=PSX GPU parity: cull triangles with screen bbox >1023x511 (hardware never drew them) */
@@ -57,12 +82,16 @@ s_PcConfig g_PcConfig = {
     .flashlightMode = 0, /* 0=Classic (PSX), 1=Classic+Shadows, 2=Modern, 3=Modern+Shadows */
     .perPixelFlashlight = 0, /* DERIVED from flashlightMode */
     .flashlightShadows  = 1, /* per-pixel flashlight casts real-time shadows (on by default; only visible when perPixelFlashlight is on) */
-    .fogStrength          = 1.10f, /* PSX-matched density; lower reveals more of the widened draw distance */
-    .flashlightIntensity  = 1.20f, /* per-pixel flashlight cone brightness scale, 0..3 */
+    .renderScale          = 1.0f,
+    .fogStrength          = 1.00f, /* the game's own fog; lower reveals more of the widened draw distance */
+    .flashlightIntensity  = 1.20f, /* per-pixel flashlight cone brightness scale, 0..6 */
     .flashlightSize       = 3.00f, /* per-pixel flashlight cone coverage multiplier */
     .flashlightIntensityFps = 2.10f, /* FPS-mode brightness (head-mounted) */
     .flashlightSizeFps      = 1.30f, /* FPS-mode coverage (tighter than third-person) */
+    .flashlightFollowAim    = 0,
+    .flashlightFollowAimFps = 1,
     .postProcessIntensity = 1.0f, /* post-process effect mix, 0..1 */
+    .postProcessScale     = 1.0f,
     .tonemapIntensity     = 1.0f, /* tone-map mix, 0..1 */
     .brightness           = 1.0f, /* output image brightness; 1.0 = neutral */
     .contrast             = 1.0f, /* output image contrast;   1.0 = neutral */
@@ -85,20 +114,55 @@ s_PcConfig g_PcConfig = {
     .crosshair           = 0, /* draw a center crosshair while aiming in TPS/OTS */
     .crosshairStyle      = 0, /* 0 = cross (+), 1 = dot, 2 = circle, 3 = dashes/gap */
     .crosshairSize       = 100.0f,
+    .crosshairFpsAimOnly = 0, /* FPS crosshair: 0 = always shown, 1 = only while aiming */
+    .crosshairHideMelee  = 0, /* 1 = no crosshair unless a gun is equipped */
+    .cutsceneLetterbox   = 1,
+    .autoReload          = 2, /* 0 = reload button only, 1 = after a dry fire, 2 = original (also on aim) */
+    .ragdoll             = 0,
+    .textSize            = 100.0f,
     .aimAssist           = 1, /* OTS/TPS free-aim aim assist (mouse body-coverage + controller auto-aim) */
     .mouseCursor         = 1, /* mouse controls cursor puzzles + clickable main menu */
     .altButtonSprint     = 0, /* alt cams sprint from the run control only (off = full stick push also sprints) */
     .immersiveFpsHeadTracking = 0, /* FPS view follows head-bone rotation (experiment, off by default) */
     .control2d               = 0, /* 2D screen-relative movement (experiment, off by default) */
     .control2dSnap           = 0, /* 2D control turns into the direction (0), doesn't snap */
+    .control2dHold           = 1, /* fixed cameras: a held direction is a straight world line */
     .minimap                 = 0, /* minimap overlay off by default */
     .anisoLevel              = 8,
     .shadowMapSize           = 1024,
+    .volFog                  = 0,
+    .volFogDensity           = 1.0f,
+    .volFogIndoor            = 1,
+    .volFogNight             = 0,
+    .volFogNightDensity      = 1.0f,
+    .rayTracing              = 0,
+    .rtShadows               = 0,
+    .rtReflections           = 0,
+    .rtAo                    = 0,
+    .rtAoSamples             = 4,
+    .rtDenoise               = 1,
+    .rtGi                    = 0,
+    .rtGiSamples             = 2,
+    .rtGiStrength            = 5.0f,
+    .rtAoStrength            = 0.8f,
+    .rtAoRadius              = 256.0f,
+    .rtHalfRes               = 0,
+    .rtShadowSamples         = 4,
+    .rtShadowSoftness        = 10.0f,
     .minimapCorner           = 0, /* top-left */
     .minimapShape            = 1, /* deprecated; only feeds the old-config migration */
     .configVersion           = 0, /* absent key = pre-versioning; migration runs, then it is stamped */
     .minimapScale            = 100.0f,
     .minimapRequireMap       = 1, /* the map only appears once Harry has found it */
+    .minimapShowWithoutMap   = 0, /* no map found: no minimap (1 = empty panel + arrow) */
+    .dreamBlur               = 1, /* dream/ghosting screen blur (0 = loading trail only) */
+    .charaPerPixelLight      = 1,
+    .charaFaceAnim           = 0,
+    .perPixelLighting        = 0,
+    .heroLight               = 2,
+    .mapLights               = 1,
+    .dreamBlurStrength       = 1.0f, /* feedback gain of that blur; 1.0 = hardware */
+    .loadScreenMin           = 3.0f, /* seconds the Harry loading screen stays up at least */
     .minimapOpacity          = 100.0f,
     .disableDpadMovement     = 0, /* D-pad still drives movement (off = byte-identical) */
     .menuFilter              = 0, /* menus unfiltered (off = byte-identical) */
@@ -178,18 +242,18 @@ s_PcConfig g_PcConfig = {
         .keyUp = "Up", .keyDown = "Down", .keyLeft = "Left", .keyRight = "Right",
         .keyCross = "C", .keyCircle = "V", .keyTriangle = "Z", .keySquare = "X",
         .keyL1 = "A", .keyR1 = "D", .keyL2 = "Right Shift", .keyR2 = "Left Shift",
-        .keyL3 = "NONE", .keyR3 = "NONE", .keyStart = "Return", .keySelect = "Space",
+        .keyL3 = "NONE", .keyR3 = "NONE", .keyStart = "Return", .keySelect = "Space", .keyStart2 = "Escape",
         .padCross = "a", .padCircle = "b", .padTriangle = "y", .padSquare = "x",
         .padL1 = "leftshoulder", .padR1 = "rightshoulder",
         .padL2 = "lefttrigger", .padR2 = "righttrigger",
         .padL3 = "leftstick", .padR3 = "rightstick",
         .padStart = "start", .padSelect = "back",
         .keyChangeCam = "F9", .padChangeCam = "rightstick",
-        .keyReload = "R", .padReload = "NONE",
+        .keyReload = "R", .padReload = "rightshoulder",
         .keyCycleWeapons = "NONE", .padCycleWeapons = "NONE",
         .keyQuickHeal = "NONE", .padQuickHeal = "NONE",
         .keyReload2 = "NONE",
-        .keyQuickTurn = "NONE", .padQuickTurn = "NONE",
+        .keyQuickTurn = "NONE", .padQuickTurn = "leftshoulder",
         .keyRearLook = "NONE", .padRearLook = "NONE",
     },
     /* === ALTCAM scheme: any alternate/modern camera (TPS/OTS). WASD move,
@@ -199,7 +263,7 @@ s_PcConfig g_PcConfig = {
         .keyUp = "W", .keyDown = "S", .keyLeft = "Left", .keyRight = "Right",
         .keyCross = "Mouse1", .keyCircle = "F", .keyTriangle = "Tab", .keySquare = "Left Shift",
         .keyL1 = "A", .keyR1 = "D", .keyL2 = "NONE", .keyR2 = "Mouse2",
-        .keyL3 = "NONE", .keyR3 = "NONE", .keyStart = "Return", .keySelect = "Space",
+        .keyL3 = "NONE", .keyR3 = "NONE", .keyStart = "Return", .keySelect = "Space", .keyStart2 = "Escape",
         .keyCross2 = "E",
         .padCross = "righttrigger", .padCircle = "b", .padTriangle = "y", .padSquare = "leftshoulder",
         .padL1 = "NONE", .padR1 = "NONE",
@@ -210,11 +274,11 @@ s_PcConfig g_PcConfig = {
         /* Action binds default to the same as classic until the player rebinds
          * the altcam scheme (Change Camera stays F9/rightstick, reload keyboard R). */
         .keyChangeCam = "F9", .padChangeCam = "rightstick",
-        .keyReload = "R", .padReload = "NONE",
+        .keyReload = "R", .padReload = "rightshoulder",
         .keyCycleWeapons = "NONE", .padCycleWeapons = "NONE",
         .keyQuickHeal = "NONE", .padQuickHeal = "NONE",
         .keyReload2 = "NONE",
-        .keyQuickTurn = "NONE", .padQuickTurn = "NONE",
+        .keyQuickTurn = "NONE", .padQuickTurn = "leftshoulder",
         .keyRearLook = "NONE", .padRearLook = "NONE",
     },
     .keyQuickSave = "F6", .keyQuickLoad = "F8",
@@ -224,13 +288,19 @@ s_PcConfig g_PcConfig = {
     .keyGfxCycle = "\\",
     .keyGfxPrev  = "[",
     .keyGfxNext  = "]",
-    .keyExitGame = "Escape",
+    .keyExitGame = "NONE",
 
+    .languageCode   = "auto", /* resolved per disc in Pc_LangInit */
     .language       = 0, /* 0=en 1=de 2=fr 3=es 4=it — PAL-disc text language; USA: menu translations on fan-patched discs */
-    .jpLanguage     = 0, /* 0=ja 1=zh — NTSC-J text language (Chinese needs a fan-translated JP disc) */
+    .jpLanguage     = 0, /* 0=ja 1=zh 2=en — NTSC-J text language */
+    .crossRegionLanguages = 1, /* see pc_config.h */
+    .tpsRestZoom    = 0.0f, /* the original resting distance */
+    .otsRestZoom    = 0.0f,
+    .menuStyle      = TITLE_STYLE_AUTO, /* the disc's own title screen */
     .region         = 0, /* 0=auto (USA wins) 1=usa 2=pal 3=jap — preferred disc when several are present */
     .discImage      = "", /* exact .bin in gamedata/ (launcher Disc dropdown); empty = auto */
-    .uncensored     = 0, /* 0=retail PAL Mumblers (default); 1=restore Grey Children on EUR (matches US) */
+    .uncensored     = 0, /* 0=retail Mumblers (default); 1=restore Grey Children on EUR/JPN (matches US) */
+    .pcPortCredits  = 1, /* 1=append the PC Port Credits block to the staff roll; 0=vanilla roll */
     .playerCharacter = "harry", /* play as: harry|lisa|cybil|kaufmann|dahlia|... (also - / = in K view) */
     .femaleVoicePitch = 140, /* voiced cries; breath caps at 118 of its own. 0 = off */
     .discordRichPresence = 1,  /* show current area on the player's Discord profile (needs a discord_app_id) */
@@ -239,6 +309,9 @@ s_PcConfig g_PcConfig = {
     .raUsername          = "",
     .raToken             = "", /* connect token from the launcher — never the password */
     .raSfx               = "playstation", /* trophy.wav, the cue this port shipped with */
+    .defaultFont         = "Tinos-Regular.ttf",
+    .hdFont              = 1,
+    .builtinHires        = 1,
     .raSpectator         = 0,  /* 1 = evaluate + toast locally but never submit (testing) */
     .mapName        = "map0_s00"
 };
@@ -333,12 +406,32 @@ static const struct { const char* key; size_t off; } s_GlobalBinds[] = {
     { "pad_quick_options", offsetof(s_PcConfig, padQuickOptions) },
     { "key_quickload",     offsetof(s_PcConfig, keyQuickLoad)    },
     { "key_swap_shoulder", offsetof(s_PcConfig, keySwapShoulder) },
+    { "pad_swap_shoulder", offsetof(s_PcConfig, padSwapShoulder) },
     { "key_console",       offsetof(s_PcConfig, keyConsole)      },
     { "key_gfx_cycle",     offsetof(s_PcConfig, keyGfxCycle)     },
     { "key_gfx_prev",      offsetof(s_PcConfig, keyGfxPrev)      },
     { "key_gfx_next",      offsetof(s_PcConfig, keyGfxNext)      },
     { "key_exit_game",     offsetof(s_PcConfig, keyExitGame)     },
 };
+
+/* No launcher on these: the game itself starts new players on a preset and
+ * tells existing ones the presets exist. */
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || defined(SH_IOS)
+#define PC_SIMPLE_IN_GAME_ONLY 1
+#else
+#define PC_SIMPLE_IN_GAME_ONLY 0
+#endif
+/* A phone's screen is its resolution: a preset leaves the render size alone. */
+#if defined(__ANDROID__) || defined(SH_IOS)
+#define PC_SIMPLE_KEEPS_SIZE 1
+#else
+#define PC_SIMPLE_KEEPS_SIZE 0
+#endif
+
+static int s_sawSimpleMode;  /* the config names simple_mode */
+static int s_sawRayTracing;  /* the config names ray_tracing */
+static int s_simpleOffered;  /* simple_offered: the presets offer has been shown */
+static void PcConfig_SimpleNewPlayer(void);
 
 /* Remembered at load time so PcConfig_SaveMapName writes the same file. */
 static char s_configPath[512] = "config.cfg";
@@ -362,6 +455,9 @@ static void TrimWhitespace(char* s)
  * without one, mode is derived from the legacy pp/shadows keys after the parse. */
 static int s_sawFlashlightMode = 0;
 static int s_minimapSeen       = 0;
+/* Either independent key present means this config predates nothing and the
+ * legacy psx_dither must NOT overwrite it. */
+static int s_sawDitherKeys = 0;
 static int s_minimapShapeSeen  = 0;
 
 void Pc_FlashlightModeApply(int mode, int persist)
@@ -446,6 +542,39 @@ const s_PcConfig* PcConfig_Defaults(void)
     return &s_PcConfigDefaults;
 }
 
+/* Trees whose build does not generate the template (other build systems) keep
+ * the old behaviour: no file, defaults, nothing saved. */
+#if defined(__has_include)
+#if __has_include("sh_config_default.inc")
+static const unsigned char s_PcConfigTemplate[] = {
+#include "sh_config_default.inc"
+};
+#define PC_HAVE_CONFIG_TEMPLATE 1
+#endif
+#endif
+
+/* Every save edits the existing file line by line, so with no file nothing
+ * the player changes in game is kept. The launcher writes this same template
+ * when it finds none; a start without the launcher has to do it here. */
+static int PcConfig_WriteTemplate(const char* path)
+{
+#ifdef PC_HAVE_CONFIG_TEMPLATE
+    FILE* out = fopen(path, "wb");
+    int   ok;
+
+    if (!out)
+        return 0;
+    ok = fwrite(s_PcConfigTemplate, 1, sizeof(s_PcConfigTemplate), out) == sizeof(s_PcConfigTemplate);
+    fclose(out);
+    if (!ok)
+        remove(path);
+    return ok;
+#else
+    (void)path;
+    return 0;
+#endif
+}
+
 void PcConfig_Load(const char* path)
 {
     /* g_PcConfig still holds the static initializer here — capture it. */
@@ -457,8 +586,14 @@ void PcConfig_Load(const char* path)
     }
 
     FILE* f = fopen(path, "r");
+    if (!f && !PC_SIMPLE_IN_GAME_ONLY && PcConfig_WriteTemplate(path))
+        f = fopen(path, "r");
     if (!f)
     {
+        /* The very first start: nothing to save into yet (the saves find no
+         * file and do nothing), so the next start applies it again for good. */
+        if (PC_SIMPLE_IN_GAME_ONLY)
+            PcConfig_SimpleNewPlayer();
         fprintf(stderr, "[CONFIG] %s not found, using defaults (%dx%d, fullscreen=%d, map=%s)\n",
                 path, g_PcConfig.windowWidth, g_PcConfig.windowHeight,
                 g_PcConfig.fullscreen, g_PcConfig.mapName);
@@ -478,6 +613,14 @@ void PcConfig_Load(const char* path)
 
         char key[64] = {0};
         char value[128] = {0};
+
+        /* Custom key binds are stored as the console line that made them,
+         * not as key = value, so they are taken before the = test. */
+        if (strncmp(p, "bind ", 5) == 0 || strncmp(p, "BIND ", 5) == 0)
+        {
+            PcBinds_ParseConfigLine(p + 5);
+            continue;
+        }
 
         char* eq = strchr(p, '=');
         if (!eq) continue;
@@ -524,6 +667,15 @@ void PcConfig_Load(const char* path)
             if (f > 2.0f) f = 2.0f;
             g_PcConfig.fogStrength = f;
         }
+        else if (strcmp(key, "world_visibility") == 0)
+        {
+            g_PcConfig.worldVisibility = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "world_visibility_cells") == 0)
+        {
+            int c = atoi(value);
+            g_PcConfig.worldVisibilityCells = (c < 0) ? 0 : ((c > 32) ? 32 : c);
+        }
         else if (strcmp(key, "draw_distance_pct") == 0)
         {
             /* Above ~210 the view-space Z (Q8 in an s16 scratch) wraps past 128u. */
@@ -549,13 +701,60 @@ void PcConfig_Load(const char* path)
             int v = atoi(value);
             if (v >= 0) g_PcConfig.refreshRate = v;
         }
+        else if (strcmp(key, "frame_interp") == 0)
+        {
+            int v = atoi(value);
+            g_PcConfig.frameInterp = (v < 0 || v > 2) ? 0 : v;
+        }
+        else if (strcmp(key, "frame_interp_fps") == 0)
+        {
+            int v = atoi(value);
+            g_PcConfig.frameInterpFps = (v < 0) ? 0 : v;
+        }
         else if (strcmp(key, "fps_cap") == 0)
         {
             g_PcConfig.fpsCap = atoi(value);
         }
+        else if (strcmp(key, "dark_harry") == 0)
+        {
+            g_PcConfig.darkHarry = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "dark_harry_afk_sec") == 0)
+        {
+            int v = atoi(value);
+            if (v < 5)    v = 5;
+            if (v > 3600) v = 3600;
+            g_PcConfig.darkHarryAfkSec = v;
+        }
+        else if (strcmp(key, "dark_harry_distance") == 0)
+        {
+            int v = atoi(value);
+            if (v < 2)  v = 2;
+            if (v > 60) v = 60;
+            g_PcConfig.darkHarryDistance = v;
+        }
+        else if (strcmp(key, "dark_harry_x") == 0)
+        {
+            g_PcConfig.darkHarryX = atoi(value);
+        }
+        else if (strcmp(key, "dark_harry_z") == 0)
+        {
+            g_PcConfig.darkHarryZ = atoi(value);
+        }
+        else if (strcmp(key, "msg_voice_tail_ms") == 0)
+        {
+            int v = atoi(value);
+            if (v < 0)     v = 0;
+            if (v > 10000) v = 10000;
+            g_PcConfig.msgVoiceTailMs = v;
+        }
         else if (strcmp(key, "cutscene_line_gap_ms") == 0)
         {
             g_PcConfig.cutsceneLineGapMs = atoi(value);
+        }
+        else if (strcmp(key, "weather_sim_hz") == 0)
+        {
+            g_PcConfig.weatherSimHz = (atoi(value) == 30) ? 30 : 60;
         }
         else if (strcmp(key, "skip_intros") == 0)
         {
@@ -580,6 +779,45 @@ void PcConfig_Load(const char* path)
             if (v < 0) v = 0;
             if (v > 7) v = 7;
             g_PcConfig.psxDither = v;
+        }
+        else if (strcmp(key, "dithering") == 0)
+        {
+            g_PcConfig.dithering = (atoi(value) != 0);
+            s_sawDitherKeys = 1;
+        }
+        else if (strcmp(key, "dither_resolution") == 0)
+        {
+            int v = atoi(value);
+            g_PcConfig.ditherResolution = (v < -1) ? -1 : v;
+        }
+        else if (strcmp(key, "texture_filter") == 0)
+        {
+            int v = atoi(value);
+            if (v < 0) v = 0;
+            if (v > 6) v = 6;
+            g_PcConfig.textureFilter = v;
+            s_sawDitherKeys = 1;
+        }
+        else if (strcmp(key, "image_adjust_scope") == 0)
+        {
+            g_PcConfig.imageAdjustScope = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "render_scale") == 0)
+        {
+            float f = (float)atof(value);
+            if (f < 0.25f) f = 0.25f;
+            if (f > 1.0f)  f = 1.0f;
+            g_PcConfig.renderScale = f;
+        }
+        else if (strcmp(key, "native_resolution") == 0)
+        {
+            g_PcConfig.nativeResolution = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "scaling") == 0)
+        {
+            int v = atoi(value);
+            if (v < 0 || v > 3) v = 2;
+            g_PcConfig.scaling = v;
         }
         else if (strcmp(key, "menu_filter") == 0)
         {
@@ -653,17 +891,30 @@ void PcConfig_Load(const char* path)
         {
             g_PcConfig.lowHealthGlow = (atoi(value) != 0);
         }
+        else if (strcmp(key, "daytime_flashlight") == 0)
+        {
+            g_PcConfig.daytimeFlashlight = (atoi(value) != 0);
+        }
         else if (strcmp(key, "bullet_decals") == 0)
         {
             g_PcConfig.bulletDecals = (atoi(value) != 0);
         }
+        else if (strcmp(key, "gamepad_icons") == 0)
+        {
+            g_PcConfig.gamepadIcons = InputGlyphs_ClampSet(atoi(value));
+        }
         else if (strcmp(key, "whole_map_exteriors") == 0)
         {
-            g_PcConfig.wholeMapExteriors = (atoi(value) != 0);
+            int v = atoi(value);
+            g_PcConfig.wholeMapExteriors = (v < 0) ? 0 : ((v > 2) ? 2 : v);
         }
         else if (strcmp(key, "use_pgxp") == 0)
         {
             g_PcConfig.usePgxp = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "pgxp_snow") == 0)
+        {
+            g_PcConfig.pgxpSnow = (atoi(value) != 0);
         }
         else if (strcmp(key, "item_depth_probe") == 0)
         {
@@ -730,28 +981,36 @@ void PcConfig_Load(const char* path)
         {
             float v = (float)atof(value);
             if (v < 0.0f) v = 0.0f;
-            if (v > 3.0f) v = 3.0f;
+            if (v > 6.0f) v = 6.0f;
             g_PcConfig.flashlightIntensity = v;
         }
         else if (strcmp(key, "flashlight_size") == 0)
         {
             float v = (float)atof(value);
             if (v < 0.0f) v = 0.0f;
-            if (v > 3.0f) v = 3.0f;
+            if (v > 5.0f) v = 5.0f;
             g_PcConfig.flashlightSize = v;
         }
         else if (strcmp(key, "flashlight_intensity_fps") == 0)
         {
             float v = (float)atof(value);
             if (v < 0.0f) v = 0.0f;
-            if (v > 3.0f) v = 3.0f;
+            if (v > 6.0f) v = 6.0f;
             g_PcConfig.flashlightIntensityFps = v;
+        }
+        else if (strcmp(key, "flashlight_follow_aim") == 0)
+        {
+            g_PcConfig.flashlightFollowAim = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "flashlight_follow_aim_fps") == 0)
+        {
+            g_PcConfig.flashlightFollowAimFps = (atoi(value) != 0);
         }
         else if (strcmp(key, "flashlight_size_fps") == 0)
         {
             float v = (float)atof(value);
             if (v < 0.0f) v = 0.0f;
-            if (v > 3.0f) v = 3.0f;
+            if (v > 5.0f) v = 5.0f;
             g_PcConfig.flashlightSizeFps = v;
         }
         else if (strcmp(key, "xa_volume") == 0)
@@ -772,12 +1031,31 @@ void PcConfig_Load(const char* path)
         {
             g_PcConfig.fmvPsxVolume = atoi(value) ? 1 : 0;
         }
+        else if (strcmp(key, "post_process_legacy") == 0)
+        {
+            g_PcConfig.postProcessLegacy = atoi(value) ? 1 : 0;
+        }
+        else if (strncmp(key, "shader.", 7) == 0)
+        {
+            PcShaderLooks_ConfigKey(key + 7, value);
+        }
         else if (strcmp(key, "post_process_intensity") == 0)
         {
             float v = (float)atof(value);
             if (v < 0.0f) v = 0.0f;
             if (v > 1.0f) v = 1.0f;
             g_PcConfig.postProcessIntensity = v;
+        }
+        else if (strcmp(key, "quicksave_boss") == 0)
+        {
+            g_PcConfig.quickSaveBoss = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "post_process_scale") == 0)
+        {
+            float v = (float)atof(value);
+            if (v < 0.1f) v = 0.1f;
+            if (v > 1.0f) v = 1.0f;
+            g_PcConfig.postProcessScale = v;
         }
         else if (strcmp(key, "tonemap_intensity") == 0)
         {
@@ -829,21 +1107,37 @@ void PcConfig_Load(const char* path)
         {
             g_PcConfig.movementOriginal = (atoi(value) != 0);
         }
+        else if (strcmp(key, "cross_region_languages") == 0)
+        {
+            g_PcConfig.crossRegionLanguages = (atoi(value) != 0);
+        }
         else if (strcmp(key, "language") == 0)
         {
-            /* Language id string. Index order matches the PAL disc's
-             * option-menu / VIN2-5 dir order. Unknown -> English. */
-            if (strcmp(value, "de") == 0)      g_PcConfig.language = 1;
-            else if (strcmp(value, "fr") == 0) g_PcConfig.language = 2;
-            else if (strcmp(value, "es") == 0) g_PcConfig.language = 3;
-            else if (strcmp(value, "it") == 0) g_PcConfig.language = 4;
-            else if (strcmp(value, "pl") == 0) g_PcConfig.language = 5; /* PC-side pack (gamedata/lang/pl.lang) */
-            else                               g_PcConfig.language = 0;
+            /* Kept verbatim; Pc_LangInit turns it into an id once the
+             * region and the pack registry are both available. */
+            snprintf(g_PcConfig.languageCode,
+                     sizeof(g_PcConfig.languageCode), "%s", value);
+            /* Not resolved here. The id a code means depends on the disc, and
+             * the disc is not known yet; a region-blind guess made here used
+             * to disagree with the real resolution until Pc_LangInit ran. */
+            g_PcConfig.language = 0;
+        }
+        else if (strcmp(key, "menu_style") == 0)
+        {
+            /* Which title screen to show. Unknown -> follow the disc. */
+            g_PcConfig.menuStyle = (strcmp(value, "us") == 0 ||
+                                    strcmp(value, "western") == 0)  ? TITLE_STYLE_US
+                                 : (strcmp(value, "pal") == 0)      ? TITLE_STYLE_PAL
+                                 : (strcmp(value, "japanese") == 0 ||
+                                    strcmp(value, "jp") == 0)       ? TITLE_STYLE_JP
+                                                                    : TITLE_STYLE_AUTO;
         }
         else if (strcmp(key, "jp_language") == 0)
         {
             /* NTSC-J text language. Unknown -> Japanese. */
-            g_PcConfig.jpLanguage = (strcmp(value, "zh") == 0) ? 1 : 0;
+            g_PcConfig.jpLanguage = (strcmp(value, "zh") == 0) ? JP_LANG_CHINESE
+                                  : (strcmp(value, "en") == 0) ? JP_LANG_ENGLISH
+                                                               : JP_LANG_JAPANESE;
         }
         else if (strcmp(key, "region") == 0)
         {
@@ -864,6 +1158,10 @@ void PcConfig_Load(const char* path)
         else if (strcmp(key, "uncensored") == 0)
         {
             g_PcConfig.uncensored = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "pc_port_credits") == 0)
+        {
+            g_PcConfig.pcPortCredits = (atoi(value) != 0);
         }
         else if (strcmp(key, "player_character") == 0)
         {
@@ -904,6 +1202,15 @@ void PcConfig_Load(const char* path)
         else if (strcmp(key, "invert_controller_y") == 0)
         {
             g_PcConfig.invertControllerY = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "tps_rest_zoom_amount") == 0 ||
+                 strcmp(key, "ots_rest_zoom_amount") == 0)
+        {
+            float v = (float)atof(value);
+            if (v < -200.0f) v = -200.0f;
+            if (v >  200.0f) v =  200.0f;
+            if (key[0] == 't') g_PcConfig.tpsRestZoom = v;
+            else               g_PcConfig.otsRestZoom = v;
         }
         else if (strcmp(key, "tps_aim_zoom_amount") == 0)
         {
@@ -986,9 +1293,44 @@ void PcConfig_Load(const char* path)
             if (v > 125.0f) v = 125.0f;
             g_PcConfig.crosshairSize = v;
         }
+        else if (strcmp(key, "crosshair_fps_aim_only") == 0)
+        {
+            g_PcConfig.crosshairFpsAimOnly = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "crosshair_hide_melee") == 0)
+        {
+            g_PcConfig.crosshairHideMelee = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "cutscene_letterbox") == 0)
+        {
+            g_PcConfig.cutsceneLetterbox = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "auto_reload") == 0)
+        {
+            int v = atoi(value);
+            if (v < 0) v = 0;
+            if (v > 2) v = 2;
+            g_PcConfig.autoReload = v;
+        }
+        else if (strcmp(key, "ragdoll") == 0)
+        {
+            g_PcConfig.ragdoll = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "text_size") == 0)
+        {
+            float v = (float)atof(value);
+            if (v < 100.0f) v = 100.0f;
+            if (v > 150.0f) v = 150.0f;
+            g_PcConfig.textSize = v;
+        }
         else if (strcmp(key, "mouse_cursor") == 0)
         {
             g_PcConfig.mouseCursor = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "quick_weapon_switch") == 0)
+        {
+            extern int g_PcQuickWeaponsEnabled;
+            g_PcQuickWeaponsEnabled = (atoi(value) != 0);
         }
         else if (strcmp(key, "aim_assist") == 0)
         {
@@ -1069,6 +1411,10 @@ void PcConfig_Load(const char* path)
         {
             g_PcConfig.control2dSnap = (atoi(value) != 0);
         }
+        else if (strcmp(key, "control_2d_hold") == 0)
+        {
+            g_PcConfig.control2dHold = (atoi(value) != 0);
+        }
         else if (strcmp(key, "minimap") == 0)
         {
             /* 0 = off, 1 = square, 2 = circle. Older configs only ever wrote
@@ -1094,6 +1440,60 @@ else if (strcmp(key, "enable_plugins") == 0)
         {
             g_PcConfig.minimapRequireMap = (atoi(value) != 0);
         }
+        else if (strcmp(key, "minimap_show_without_map") == 0)
+        {
+            g_PcConfig.minimapShowWithoutMap = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "dream_blur") == 0)
+        {
+            extern int g_cfg_dreamFeedback;
+            g_PcConfig.dreamBlur = (atoi(value) != 0);
+            g_cfg_dreamFeedback  = g_PcConfig.dreamBlur;
+        }
+        else if (strcmp(key, "chara_per_pixel_light") == 0)
+        {
+            g_PcConfig.charaPerPixelLight = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "chara_face_anim2") == 0)
+        {
+            g_PcConfig.charaFaceAnim = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "per_pixel_lighting") == 0)
+        {
+            g_PcConfig.perPixelLighting = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "hero_light_flashlight") == 0)
+        {
+            g_PcConfig.heroLightWithFlashlight = atoi(value) != 0;
+        }
+        else if (strcmp(key, "map_lights") == 0)
+        {
+            g_PcConfig.mapLights = atoi(value) != 0;
+        }
+        else if (strcmp(key, "hero_light") == 0)
+        {
+            g_PcConfig.heroLight = atoi(value);
+            if (g_PcConfig.heroLight < 0) g_PcConfig.heroLight = 0;
+            if (g_PcConfig.heroLight > 3) g_PcConfig.heroLight = 3;
+        }
+        else if (strcmp(key, "dream_blur_strength") == 0)
+        {
+            extern float g_PsxFeedbackDampBlend;
+            float v = (float)atof(value);
+            if (v < 0.0f) v = 0.0f;
+            if (v > 1.0f) v = 1.0f;
+            g_PcConfig.dreamBlurStrength = v;
+            g_PsxFeedbackDampBlend       = v;
+        }
+        else if (strcmp(key, "load_screen_min") == 0)
+        {
+            extern int g_PcLoadScreenMinVblanks;
+            float v = (float)atof(value);
+            if (v < 0.0f)  v = 0.0f;
+            if (v > 10.0f) v = 10.0f;
+            g_PcConfig.loadScreenMin = v;
+            g_PcLoadScreenMinVblanks = (int)(v * 60.0f + 0.5f);
+        }
         else if (strcmp(key, "minimap_scale") == 0)
         {
             float v = (float)atof(value);
@@ -1110,6 +1510,105 @@ else if (strcmp(key, "enable_plugins") == 0)
         {
             int v = atoi(value);
             g_PcConfig.shadowMapSize = (v < 256) ? 256 : ((v > 8192) ? 8192 : v);
+        }
+        else if (strcmp(key, "vol_fog") == 0)
+        {
+            g_PcConfig.volFog = (SH_VOLFOG && atoi(value)) ? 1 : 0;
+        }
+        else if (strcmp(key, "vol_fog_indoor") == 0)
+        {
+            g_PcConfig.volFogIndoor = atoi(value) ? 1 : 0;
+        }
+        else if (strcmp(key, "vol_fog_night") == 0)
+        {
+            g_PcConfig.volFogNight = atoi(value) ? 1 : 0;
+        }
+        else if (strcmp(key, "vol_fog_night_density") == 0)
+        {
+            float v = (float)atof(value);
+            g_PcConfig.volFogNightDensity = (v < 0.1f) ? 0.1f : ((v > 3.0f) ? 3.0f : v);
+        }
+        else if (strcmp(key, "vol_fog_density") == 0)
+        {
+            float v = (float)atof(value);
+            g_PcConfig.volFogDensity = (v < 0.1f) ? 0.1f : ((v > 3.0f) ? 3.0f : v);
+        }
+        else if (strcmp(key, "ray_tracing") == 0)
+        {
+            g_PcConfig.rayTracing = atoi(value) ? 1 : 0;
+            s_sawRayTracing       = 1;
+        }
+        else if (strcmp(key, "rt_shadows") == 0)
+        {
+            g_PcConfig.rtShadows = atoi(value) ? 1 : 0;
+        }
+        else if (strcmp(key, "rt_reflections") == 0)
+        {
+            g_PcConfig.rtReflections = atoi(value) ? 1 : 0;
+        }
+        else if (strcmp(key, "rt_ao") == 0)
+        {
+            g_PcConfig.rtAo = atoi(value) ? 1 : 0;
+        }
+        else if (strcmp(key, "rt_denoise") == 0)
+        {
+            g_PcConfig.rtDenoise = atoi(value) ? 1 : 0;
+        }
+        else if (strcmp(key, "rt_gi") == 0)
+        {
+            g_PcConfig.rtGi = atoi(value) ? 1 : 0;
+        }
+        else if (strcmp(key, "rt_gi_samples") == 0)
+        {
+            int v = atoi(value);
+            g_PcConfig.rtGiSamples = (v < 1) ? 1 : ((v > 8) ? 8 : v);
+        }
+        else if (strcmp(key, "rt_gi_strength") == 0)
+        {
+            float v = (float)atof(value);
+            g_PcConfig.rtGiStrength = (v < 0.0f) ? 0.0f : ((v > 10.0f) ? 10.0f : v);
+        }
+        else if (strcmp(key, "rt_ao_samples") == 0)
+        {
+            int v = atoi(value);
+            g_PcConfig.rtAoSamples = (v < 1) ? 1 : ((v > 16) ? 16 : v);
+        }
+        else if (strcmp(key, "rt_ao_strength") == 0)
+        {
+            float v = (float)atof(value);
+            g_PcConfig.rtAoStrength = (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
+        }
+        else if (strcmp(key, "rt_ao_radius") == 0)
+        {
+            float v = (float)atof(value);
+            g_PcConfig.rtAoRadius = (v < 8.0f) ? 8.0f : ((v > 2000.0f) ? 2000.0f : v);
+        }
+        else if (strcmp(key, "pbr_parallax_depth") == 0)
+        {
+            /* How deep a height map (_h.png) goes, in centimetres; 0 = off.
+             * The renderer works in 1/256 m. */
+            extern float g_PsyX_ParallaxDepth;
+            float        v = (float)atof(value);
+            g_PsyX_ParallaxDepth = ((v < 0.0f) ? 0.0f : ((v > 20.0f) ? 20.0f : v)) * 2.56f;
+        }
+        else if (strcmp(key, "rt_half_resolution") == 0)
+        {
+            g_PcConfig.rtHalfRes = atoi(value) ? 1 : 0;
+        }
+        else if (strcmp(key, "rt_shadow_samples") == 0)
+        {
+            int v = atoi(value);
+            g_PcConfig.rtShadowSamples = (v < 1) ? 1 : ((v > 16) ? 16 : v);
+        }
+        else if (strcmp(key, "rt_shadow_softness") == 0)
+        {
+            float v = (float)atof(value);
+            g_PcConfig.rtShadowSoftness = (v < 0.0f) ? 0.0f : ((v > 200.0f) ? 200.0f : v);
+        }
+        else if (strcmp(key, "fps_display") == 0)
+        {
+            int v = atoi(value);
+            g_PcConfig.fpsDisplay = (v < 0) ? 0 : ((v > 4) ? 4 : v);
         }
         else if (strcmp(key, "minimap_corner") == 0)
         {
@@ -1151,6 +1650,15 @@ else if (strcmp(key, "enable_plugins") == 0)
             if (v < 0.1f) v = 0.1f;
             if (v > 4.0f) v = 4.0f;
             g_PcConfig.controllerSensitivity = v;
+        }
+        else if (strcmp(key, "simple_mode") == 0)
+        {
+            g_PcConfig.simpleMode = (atoi(value) != 0);
+            s_sawSimpleMode       = 1;
+        }
+        else if (strcmp(key, "simple_offered") == 0)
+        {
+            s_simpleOffered = (atoi(value) != 0);
         }
         else if (strcmp(key, "unlimited_enemies") == 0)
         {
@@ -1202,7 +1710,27 @@ else if (strcmp(key, "enable_plugins") == 0)
             {
                 strncpy(g_PcConfig.raHashOverride, value,
                         sizeof(g_PcConfig.raHashOverride) - 1);
-                g_PcConfig.raHashOverride[sizeof(g_PcConfig.raHashOverride) - 1] = ' ';
+                g_PcConfig.raHashOverride[sizeof(g_PcConfig.raHashOverride) - 1] = '\0';
+            }
+        }
+        else if (strcmp(key, "hd_font") == 0)
+        {
+            g_PcConfig.hdFont = atoi(value) != 0;
+        }
+        else if (strcmp(key, "builtin_hires") == 0)
+        {
+            g_PcConfig.builtinHires = atoi(value);
+        }
+        else if (strcmp(key, "hd_font_mod_asked") == 0)
+        {
+            g_PcConfig.hdFontModAsked = atoi(value) != 0;
+        }
+        else if (strcmp(key, "default_font") == 0)
+        {
+            if (strlen(value) < sizeof(g_PcConfig.defaultFont))
+            {
+                strncpy(g_PcConfig.defaultFont, value, sizeof(g_PcConfig.defaultFont) - 1);
+                g_PcConfig.defaultFont[sizeof(g_PcConfig.defaultFont) - 1] = ' ';
             }
         }
         else if (strcmp(key, "ra_sfx") == 0)
@@ -1225,6 +1753,14 @@ else if (strcmp(key, "enable_plugins") == 0)
                 strncpy(g_PcConfig.mapName, value, sizeof(g_PcConfig.mapName) - 1);
                 g_PcConfig.mapName[sizeof(g_PcConfig.mapName) - 1] = '\0';
             }
+        }
+        else if (strncmp(key, "chara_model_", 12) == 0)
+        {
+            extern void Pc_CharaSelect_ConfigKey(const char* name, const char* value);
+            Pc_CharaSelect_ConfigKey(key + 12, value);
+        }
+        else if (Pc_GameOptions_ConfigKey(key, value))
+        {
         }
         else if (strncmp(key, "launcher_", 9) == 0)
         {
@@ -1305,6 +1841,27 @@ else if (strcmp(key, "enable_plugins") == 0)
         g_PcConfig.minimap = 2;
     }
 
+    /* psx_dither used to carry the dither flag AND the filtering mode in one
+     * value, so the two could not be combined. Translate it into the pair when
+     * the config has not been written by a build that knows them, and leave the
+     * player's look exactly as it was. */
+    if (g_PcConfig.psxDither >= 0 && !s_sawDitherKeys)
+    {
+        switch (g_PcConfig.psxDither)
+        {
+            case 1:  g_PcConfig.dithering = 1; g_PcConfig.textureFilter = 0; break;
+            case 2:  g_PcConfig.dithering = 0; g_PcConfig.textureFilter = 1; break;
+            case 3:  g_PcConfig.dithering = 0; g_PcConfig.textureFilter = 2; break;
+            case 4:  g_PcConfig.dithering = 0; g_PcConfig.textureFilter = 3; break;
+            case 5:  g_PcConfig.dithering = 0; g_PcConfig.textureFilter = 4; break;
+            case 6:  g_PcConfig.dithering = 0; g_PcConfig.textureFilter = 5; break;
+            case 7:  g_PcConfig.dithering = 0; g_PcConfig.textureFilter = 6; break;
+            default: g_PcConfig.dithering = 0; g_PcConfig.textureFilter = 0; break;
+        }
+        SH_LOG("[CFG] psx_dither = %d migrated to dithering = %d, texture_filter = %d",
+               g_PcConfig.psxDither, g_PcConfig.dithering, g_PcConfig.textureFilter);
+    }
+
     /* Default migration: reapply a changed persisted DEFAULT to users still sitting
      * on the previous default, so an improved default reaches everyone on update
      * while a value the player deliberately set is left alone. Each step only fires
@@ -1342,14 +1899,449 @@ else if (strcmp(key, "enable_plugins") == 0)
             PcConfig_SaveKeyValue("crt_aspect_trim", vbuf);
         }
 
+        /* v3: menu_fps_unlock 1 -> 0. Every screen it covers counts cursor
+         * movement and input repeat per FRAME, not per second, so a menu running
+         * at the display rate moved them several times too fast (reported). The
+         * PSX ran all of them on a single vblank. Anyone who wants the smoother
+         * menus back sets the key again. */
+        if (g_PcConfig.configVersion < 3 && g_PcConfig.menuFpsUnlock == 1)
+        {
+            g_PcConfig.menuFpsUnlock = 0;
+            PcConfig_SaveKeyValue("menu_fps_unlock", "0");
+        }
+
+        /* v6: the controller gets Reload on the right shoulder and Quick Turn on
+         * the left by default. Only a slot still unbound is filled, so a pad
+         * bind the player chose for either action stays. (v4 and v5 are the
+         * mobile branches' steps; a desktop config just stamps past them.) */
+        if (g_PcConfig.configVersion < 6)
+        {
+            static const struct { const char* key; size_t off; const char* value; } pad[2] = {
+                { "pad_reload",     offsetof(ControlScheme, padReload),    "rightshoulder" },
+                { "pad_quick_turn", offsetof(ControlScheme, padQuickTurn), "leftshoulder"  },
+            };
+            ControlScheme* schemes[2] = { &g_PcConfig.classic, &g_PcConfig.altcam };
+            int i, s;
+
+            for (s = 0; s < 2; s++)
+            {
+                for (i = 0; i < 2; i++)
+                {
+                    char* slot = (char*)schemes[s] + pad[i].off;
+                    char  fullKey[40];
+
+                    if (slot[0] != '\0' && strcmp(slot, "NONE") != 0)
+                        continue;
+                    snprintf(slot, 24, "%s", pad[i].value);
+                    snprintf(fullKey, sizeof(fullKey), "%s%s", pad[i].key, s ? "_altcam" : "");
+                    PcConfig_SaveKeyValue(fullKey, pad[i].value);
+                }
+            }
+        }
+
+        /* v7: Escape leaves Exit Game (a warm reset in play) and becomes the
+         * second Pause key; Dark Harry is off unless asked for. A config that
+         * moved or unbound Exit Game was set by its player and keeps both its
+         * exit bind and its pause keys. */
+        if (g_PcConfig.configVersion < 7)
+        {
+            if (strcmp(g_PcConfig.keyExitGame, "Escape") == 0 || strcmp(g_PcConfig.keyExitGame, "escape") == 0)
+            {
+                ControlScheme* schemes[2] = { &g_PcConfig.classic, &g_PcConfig.altcam };
+                int            s;
+
+                snprintf(g_PcConfig.keyExitGame, sizeof(g_PcConfig.keyExitGame), "NONE");
+                PcConfig_SaveKeyValue("key_exit_game", "NONE");
+                for (s = 0; s < 2; s++)
+                {
+                    char* slot = schemes[s]->keyStart2;
+                    if (slot[0] != '\0' && strcmp(slot, "NONE") != 0)
+                        continue;
+                    snprintf(slot, 24, "Escape");
+                    PcConfig_SaveKeyValue(s ? "key_start_2_altcam" : "key_start_2", "Escape");
+                }
+            }
+            if (g_PcConfig.darkHarry == 1)
+            {
+                g_PcConfig.darkHarry = 0;
+                PcConfig_SaveKeyValue("dark_harry", "0");
+            }
+        }
+
+        /* v10: fog_strength 1.10 -> 1.00. Side-by-side shots against
+         * DuckStation (issue #223) matched at 1.00, the fog the game computes,
+         * unscaled; 1.10 hid what the console still shows at the fog's edge. */
+        if (g_PcConfig.configVersion < 10 &&
+            g_PcConfig.fogStrength > 1.095f && g_PcConfig.fogStrength < 1.105f)
+        {
+            extern float g_PsyX_FogStrength;
+            g_PcConfig.fogStrength = 1.00f;
+            g_PsyX_FogStrength     = 1.00f;
+            PcConfig_SaveKeyValue("fog_strength", "1.00");
+        }
+
+        /* v9: culling on by default (disable_culling 1 -> 0). It only drops what
+         * lies outside the picture, and the draw calls it saves are the biggest
+         * frame-rate win on an Xbox One, a phone or a weak PC. */
+        if (g_PcConfig.configVersion < 9 && g_PcConfig.disableCulling)
+        {
+            g_PcConfig.disableCulling = 0;
+            PcConfig_SaveKeyValue("disable_culling", "0");
+        }
+
+        /* v8 (builds with no launcher): a config that has never been through
+         * this block is a new player's; they start on a preset. */
+        if (PC_SIMPLE_IN_GAME_ONLY && g_PcConfig.configVersion == 0)
+            PcConfig_SimpleNewPlayer();
+
         g_PcConfig.configVersion = PC_CONFIG_VERSION;
         snprintf(vbuf, sizeof(vbuf), "%d", g_PcConfig.configVersion);
         PcConfig_SaveKeyValue("config_version", vbuf);
     }
 
+    /* Before ray_tracing existed, an effect being on was ray tracing being on;
+     * a launcher of that time still writes only the effects. */
+    if (!s_sawRayTracing && (g_PcConfig.rtShadows || g_PcConfig.rtReflections || g_PcConfig.rtAo || g_PcConfig.rtGi))
+    {
+        g_PcConfig.rayTracing = 1;
+        PcConfig_SaveKeyValue("ray_tracing", "1");
+    }
+
+    /* Asked on every start until it has been shown once, so quitting before
+     * reaching the game does not lose it. A config that names the mode has
+     * already been set by its player. */
+    if (PC_SIMPLE_IN_GAME_ONLY && !s_sawSimpleMode && !s_simpleOffered)
+        g_PcSimpleOfferPending = 1;
+
     fprintf(stderr, "[CONFIG] Resolution: %dx%d, Fullscreen: %d, DisableCulling: %d, Map: %s\n",
             g_PcConfig.windowWidth, g_PcConfig.windowHeight,
             g_PcConfig.fullscreen, g_PcConfig.disableCulling, g_PcConfig.mapName);
+}
+
+/* ---- quality presets (simple mode) ----
+ * The launcher has the same table (Form1.Simple.cs): keep the two alike. */
+
+int g_PcSimpleOfferPending = 0;
+
+void PcConfig_SimpleOfferShown(void)
+{
+    g_PcSimpleOfferPending = 0;
+    s_simpleOffered        = 1;
+    PcConfig_SaveKeyValue("simple_offered", "1");
+}
+
+/* A player with no settings of their own yet starts in simple mode on
+ * Enhanced: Normal. An Xbox One started on Low Spec until the texture pool
+ * array took the draw calls down; it runs Normal now. */
+static void PcConfig_SimpleNewPlayer(void)
+{
+    g_PcConfig.simpleMode = 1;
+    s_sawSimpleMode       = 1;
+    s_simpleOffered       = 1;
+    PcConfig_SaveKeyValue("simple_mode", "1");
+    PcConfig_SaveKeyValue("simple_offered", "1");
+    PcConfig_SimplePresetApply(PC_SIMPLE_NORMAL);
+}
+
+/* The presets' World Visibility: 160 m. In map2_s00 at its heaviest view it
+ * took about a tenth off a whole-town frame against Full; most of what is past
+ * it there is fogged anyway. */
+#define PC_SIMPLE_TOWN_CELLS 4
+
+/* hero: -1 = the preset leaves Hero Light alone. */
+/* rt: 0 = no ray tracing, else its level, with rtHalf, rtRays (shadow), rtAoRays
+ * and rtGi (bounce rays, 0 = no bounce light). */
+typedef struct { int native, vsync, fps, filter, msaa, pgxp, flash, shadow, decals, town, preload, pplight, charaPp, hero, rt, rtHalf, rtRays, rtAoRays, rtGi, volFog; float fog; } SimplePreset;
+
+static void PcConfig_SimplePresetValues(int p, SimplePreset* v)
+{
+    const s_PcConfig* d = &s_PcConfigDefaults;
+    /* An RT preset is one of the ordinary ones with ray tracing on: half
+     * size and few rays on Normal, the full picture above it. */
+    const int rt = (p == PC_SIMPLE_RT_NORMAL) ? 1 : ((p == PC_SIMPLE_RT_HIGH) ? 2 : ((p == PC_SIMPLE_RT_ULTRA) ? 3 : 0));
+    /* Bounce light from High up: it costs about as much again as the
+     * occlusion, and Normal traces at half size to save exactly that. */
+    static const struct { int half, rays, aoRays, gi; } rtq[4] = { { 0, 4, 4, 0 }, { 1, 2, 3, 0 }, { 0, 4, 4, 2 }, { 0, 8, 8, 4 } };
+
+    if (rt == 1) p = PC_SIMPLE_NORMAL;
+    if (rt == 2) p = PC_SIMPLE_HIGH;
+    if (rt == 3) p = PC_SIMPLE_ULTRA;
+    v->rt       = rt;
+    v->rtHalf   = rtq[rt].half;
+    v->rtRays   = rtq[rt].rays;
+    v->rtAoRays = rtq[rt].aoRays;
+    v->rtGi     = rtq[rt].gi;
+
+    /* Per-pixel lighting from Normal up; add-on characters per vertex below
+     * Normal, so they match the stock cast; Hero Light only matters to
+     * characters lit per pixel, and is set where the presets say so. */
+    v->pplight = (p >= PC_SIMPLE_NORMAL);
+    v->charaPp = (p >= PC_SIMPLE_NORMAL);
+    v->hero    = (p >= PC_SIMPLE_HIGH) ? 2 : -1;
+    /* Volumetric fog from Normal up, and in every RT preset. */
+    v->volFog  = SH_VOLFOG && (p >= PC_SIMPLE_NORMAL || rt != 0);
+
+    /* The whole map loaded up front: every preset where there is the memory
+     * for it; on a phone or in a browser only from Normal up. */
+    v->preload = PC_SIMPLE_IN_GAME_ONLY ? (p >= PC_SIMPLE_NORMAL) : 1;
+    /* High and RT High up draw the town, to 160 m (PC_SIMPLE_TOWN_CELLS).
+     * Where the volumetric fog can stand in for the game's fog it does, at fog
+     * 1.0; without it they thin the game's fog instead, as nothing past 1.0
+     * would show. */
+    v->town = (p >= PC_SIMPLE_HIGH);
+    v->fog  = (v->town && !SH_VOLFOG) ? 0.95f : d->fogStrength;
+
+    if (p == PC_SIMPLE_ORIGINAL)
+    {
+        v->native = 1;                 v->vsync  = d->vsync;         v->fps    = d->fpsCap;
+        v->filter = d->textureFilter;  v->msaa   = 0;                v->pgxp   = d->usePgxp;
+        v->flash  = 0;                 v->shadow = d->shadowMapSize; v->decals = d->bulletDecals;
+    }
+    else
+    {
+        static const struct { int filter, msaa, flash, shadow; } q[PC_SIMPLE_ULTRA + 1] = {
+            { 0, 0, 0, 1024 },
+            { 1, 0, 0, 512  },   /* Low Spec: bilinear, classic flashlight */
+            { 4, 2, 1, 2048 },   /* Normal: 4x anisotropic, classic + shadows */
+            { 5, 4, 3, 4096 },   /* High: 8x anisotropic, modern + shadows */
+            { 6, 8, 3, 8192 },   /* Ultra: 16x anisotropic */
+        };
+        v->native = 0;           v->vsync  = 1;           v->fps    = 0;
+        v->filter = q[p].filter; v->msaa   = q[p].msaa;   v->pgxp   = 1;
+        v->flash  = q[p].flash;  v->shadow = q[p].shadow; v->decals = 1;
+        /* PGXP splits the world into about half as many draw calls again,
+         * which took an Xbox One from 30 fps to 20: Low Spec goes without. */
+        if (p == PC_SIMPLE_LOW)
+            v->pgxp = 0;
+    }
+}
+
+/* What a preset sets the render scale to: Low Spec renders a 1080p display at
+ * 0.7, everything else at the full size. -1 = the display is not known yet
+ * (video is not up), and the caller leaves the scale for later. */
+static float PcConfig_SimplePresetScale(int p)
+{
+    SDL_DisplayMode dm;
+
+    if (p != PC_SIMPLE_LOW)
+        return 1.0f;
+    if (!SDL_WasInit(SDL_INIT_VIDEO) || SDL_GetDesktopDisplayMode(0, &dm) != 0 || dm.h <= 0)
+        return -1.0f;
+    return dm.h == 1080 ? 0.7f : 1.0f;
+}
+
+static int s_presetScalePending = -1; /* the preset whose scale waits for the display */
+
+static void PcConfig_SimpleSetScale(float scale)
+{
+    extern float g_cfg_renderScale;
+    char         buf[16];
+
+    g_PcConfig.renderScale = scale;
+    g_cfg_renderScale      = scale;
+    snprintf(buf, sizeof(buf), "%.2f", scale);
+    PcConfig_SaveKeyValue("render_scale", buf);
+}
+
+void PcConfig_SimpleAfterVideo(void)
+{
+    float scale;
+
+    if (s_presetScalePending < 0)
+        return;
+    scale = PcConfig_SimplePresetScale(s_presetScalePending);
+    s_presetScalePending = -1;
+    if (scale > 0.0f)
+        PcConfig_SimpleSetScale(scale);
+}
+
+int PcConfig_SimplePresetDetect(void)
+{
+    const int rt = g_PcConfig.rayTracing != 0;
+    int       p;
+
+    /* The post effect, the tone map, the render scale and culling are the
+     * player's to set under any preset. */
+    for (p = 0; p < PC_SIMPLE_COUNT; p++)
+    {
+        SimplePreset v;
+        PcConfig_SimplePresetValues(p, &v);
+        /* The render size is the Resolution row's: a preset sets it when it
+         * is picked, and the player may change it without leaving the preset. */
+        if (g_PcConfig.vsync != v.vsync ||
+            g_PcConfig.fpsCap != v.fps || g_PcConfig.textureFilter != v.filter ||
+            g_PcConfig.msaaSamples != v.msaa || g_PcConfig.usePgxp != v.pgxp ||
+            g_PcConfig.flashlightMode != v.flash || g_PcConfig.shadowMapSize != v.shadow ||
+            g_PcConfig.bulletDecals != v.decals || (g_PcConfig.preloadChunks != 0) != v.preload ||
+            g_PcConfig.fogStrength > v.fog + 0.005f || g_PcConfig.fogStrength < v.fog - 0.005f ||
+            (v.town && (!g_PcConfig.worldVisibility || !g_PcConfig.wholeMapExteriors ||
+                        g_PcConfig.worldVisibilityCells != PC_SIMPLE_TOWN_CELLS)) ||
+            (v.volFog && !v.town && g_PcConfig.worldVisibility) ||
+            (g_PcConfig.perPixelLighting != 0) != v.pplight || (g_PcConfig.charaPerPixelLight != 0) != v.charaPp ||
+            (g_PcConfig.volFog != 0) != v.volFog ||
+            (v.hero >= 0 && g_PcConfig.heroLight != v.hero) ||
+            (rt && g_PcConfig.rtShadows) != (v.rt != 0) || (rt && g_PcConfig.rtReflections) != (v.rt != 0) ||
+            (rt && g_PcConfig.rtAo) != (v.rt != 0) || (rt && g_PcConfig.rtGi) != (v.rtGi != 0))
+        {
+            continue;
+        }
+        /* How the tracer works matters only where it is on. */
+        if (v.rt != 0 && ((g_PcConfig.rtHalfRes != 0) != v.rtHalf || g_PcConfig.rtShadowSamples != v.rtRays ||
+                          g_PcConfig.rtAoSamples != v.rtAoRays))
+            continue;
+        if (v.rtGi != 0 && g_PcConfig.rtGiSamples != v.rtGi)
+            continue;
+        /* Menus Only pillarboxing is part of the enhanced presets alone. */
+        if (p != PC_SIMPLE_ORIGINAL && (g_PcConfig.widescreenMode != 1 || g_PcConfig.menuPillarbox != 1))
+            continue;
+        return p;
+    }
+    return PC_SIMPLE_CUSTOM;
+}
+
+void PcConfig_SimplePresetApply(int p)
+{
+    const s_PcConfig* d = &s_PcConfigDefaults;
+    SimplePreset      v;
+    const char*       keys[36];
+    const char*       vals[36];
+    char              buf[36][16];
+    int               n = 0;
+    float             scale;
+
+    if (p < 0 || p >= PC_SIMPLE_COUNT)
+        return;
+    PcConfig_SimplePresetValues(p, &v);
+
+    g_PcConfig.perPixelLighting   = v.pplight;
+    g_PcConfig.charaPerPixelLight = v.charaPp;
+    if (v.hero >= 0)
+        g_PcConfig.heroLight = v.hero;
+
+    /* The render scale stays the player's to change after; picking a preset
+     * sets it, as picking one sets the resolution. */
+    scale = PC_SIMPLE_KEEPS_SIZE ? 0.0f : PcConfig_SimplePresetScale(p);
+    s_presetScalePending = -1;
+    if (scale > 0.0f)
+        PcConfig_SimpleSetScale(scale);
+    else if (scale < 0.0f)
+        s_presetScalePending = p;
+
+    if (!PC_SIMPLE_KEEPS_SIZE)
+        g_PcConfig.nativeResolution = v.native;
+    g_PcConfig.vsync              = v.vsync;
+    g_PcConfig.fpsCap             = v.fps;
+    g_PcConfig.textureFilter      = v.filter;
+    g_PcConfig.msaaSamples        = v.msaa;
+    g_PcConfig.usePgxp            = v.pgxp;
+    g_PcConfig.flashlightMode     = v.flash;
+    g_PcConfig.perPixelFlashlight = (v.flash != 0);
+    g_PcConfig.flashlightShadows  = (v.flash == 1 || v.flash == 3);
+    g_PcConfig.shadowMapSize      = v.shadow;
+    g_PcConfig.bulletDecals       = v.decals;
+    g_PcConfig.volFog             = v.volFog;
+    /* The original game has no fog in most rooms the flashlight is used in
+     * (the infirmary): the fog there is the player's to add. */
+    g_PcConfig.volFogNight        = 0;
+    g_PcConfig.rayTracing         = (v.rt != 0);
+    g_PcConfig.rtShadows          = (v.rt != 0);
+    g_PcConfig.rtReflections      = (v.rt != 0);
+    g_PcConfig.rtAo               = (v.rt != 0);
+    /* The bounce's strength is the player's to set; the preset leaves it. */
+    g_PcConfig.rtGi               = (v.rtGi != 0);
+    if (v.rtGi != 0)
+        g_PcConfig.rtGiSamples    = v.rtGi;
+    if (v.rt != 0)
+    {
+        g_PcConfig.rtHalfRes       = v.rtHalf;
+        g_PcConfig.rtShadowSamples = v.rtRays;
+        g_PcConfig.rtAoSamples     = v.rtAoRays;
+    }
+    /* Culling on in every preset: what it drops lies outside the picture (its
+     * screen-edge bound follows the real aspect ratio, with a margin), and the
+     * draw calls it saves are most of a frame on an Xbox One or a phone. */
+    g_PcConfig.disableCulling     = 0;
+    g_PcConfig.preloadChunks      = v.preload;
+    g_PcConfig.fogStrength        = v.fog;
+    g_PcConfig.wholeMapExteriors  = v.town ? 1 : d->wholeMapExteriors;
+    if (v.town)
+    {
+        g_PcConfig.worldVisibility      = 1;
+        g_PcConfig.worldVisibilityCells = PC_SIMPLE_TOWN_CELLS;
+    }
+    /* Normal and RT Normal: the volumetric fog lies on the game's fog and the
+     * town is not drawn past it. */
+    else if (v.volFog)
+        g_PcConfig.worldVisibility = 0;
+    if (p != PC_SIMPLE_ORIGINAL)
+    {
+        g_PcConfig.widescreenMode = 1;
+        g_PcConfig.menuPillarbox  = 1;
+    }
+
+#define PRESET_KEY(k, value) \
+    do { snprintf(buf[n], sizeof(buf[n]), "%d", (int)(value)); keys[n] = (k); vals[n] = buf[n]; n++; } while (0)
+    if (!PC_SIMPLE_KEEPS_SIZE)
+        PRESET_KEY("native_resolution", g_PcConfig.nativeResolution);
+    PRESET_KEY("vsync",                g_PcConfig.vsync);
+    PRESET_KEY("fps_cap",              g_PcConfig.fpsCap);
+    PRESET_KEY("texture_filter",       g_PcConfig.textureFilter);
+    PRESET_KEY("msaa",                 g_PcConfig.msaaSamples);
+    PRESET_KEY("use_pgxp",             g_PcConfig.usePgxp);
+    PRESET_KEY("flashlight_mode",      g_PcConfig.flashlightMode);
+    PRESET_KEY("per_pixel_flashlight", g_PcConfig.perPixelFlashlight);
+    PRESET_KEY("flashlight_shadows",   g_PcConfig.flashlightShadows);
+    PRESET_KEY("shadow_resolution",    g_PcConfig.shadowMapSize);
+    PRESET_KEY("bullet_decals",        g_PcConfig.bulletDecals);
+    PRESET_KEY("vol_fog",              g_PcConfig.volFog);
+    PRESET_KEY("vol_fog_night",        g_PcConfig.volFogNight);
+    PRESET_KEY("ray_tracing",          g_PcConfig.rayTracing);
+    PRESET_KEY("rt_shadows",           g_PcConfig.rtShadows);
+    PRESET_KEY("rt_reflections",       g_PcConfig.rtReflections);
+    PRESET_KEY("rt_ao",                g_PcConfig.rtAo);
+    PRESET_KEY("rt_gi",                g_PcConfig.rtGi);
+    if (v.rtGi != 0)
+        PRESET_KEY("rt_gi_samples",    g_PcConfig.rtGiSamples);
+    if (v.rt != 0)
+    {
+        PRESET_KEY("rt_half_resolution", g_PcConfig.rtHalfRes);
+        PRESET_KEY("rt_shadow_samples",  g_PcConfig.rtShadowSamples);
+        PRESET_KEY("rt_ao_samples",      g_PcConfig.rtAoSamples);
+    }
+    PRESET_KEY("disable_culling",      g_PcConfig.disableCulling);
+    PRESET_KEY("preload_chunks",       g_PcConfig.preloadChunks);
+    PRESET_KEY("whole_map_exteriors",  g_PcConfig.wholeMapExteriors);
+    PRESET_KEY("per_pixel_lighting",   g_PcConfig.perPixelLighting);
+    PRESET_KEY("chara_per_pixel_light", g_PcConfig.charaPerPixelLight);
+    if (v.hero >= 0)
+        PRESET_KEY("hero_light",       g_PcConfig.heroLight);
+    if (v.town)
+    {
+        PRESET_KEY("world_visibility", 1);
+        PRESET_KEY("world_visibility_cells", PC_SIMPLE_TOWN_CELLS);
+    }
+    else if (v.volFog)
+        PRESET_KEY("world_visibility", 0);
+    if (p != PC_SIMPLE_ORIGINAL)
+    {
+        PRESET_KEY("widescreen_mode", 1);
+        PRESET_KEY("menu_pillarbox",  1);
+    }
+#undef PRESET_KEY
+    snprintf(buf[n], sizeof(buf[n]), "%.2f", g_PcConfig.fogStrength);
+    keys[n] = "fog_strength";
+    vals[n] = buf[n];
+    n++;
+    /* Ray tracing runs beside the native OpenGL renderer only; the other
+     * backends would leave the preset without the thing it is named for.
+     * Takes effect at the next start, as any renderer change does. */
+    if (v.rt)
+    {
+        keys[n] = "renderer";
+        vals[n] = "gl";
+        n++;
+    }
+    PcConfig_SaveKeyValues(keys, vals, n);
 }
 
 /* Rewrite (or append) a single `key = value` line in the loaded config file,
@@ -1397,28 +2389,81 @@ void PcConfig_LogEffective(const char* path)
     SH_DBG("[CFG] ---- %d setting(s) ----", n);
 }
 
-void PcConfig_SaveKeyValue(const char* cfgKey, const char* cfgValue)
+/* The whole file, one malloc'd string per line (newline kept). No line cap: a
+ * fixed array silently dropped every line past it on each save, and the
+ * launcher appends its new keys at the end, so those were the first lost. */
+static char** PcConfig_ReadLines(int* outCount)
 {
-    /* Big enough to hold the whole config with headroom: the file grows as new
-     * settings are toggled (each unknown key appends a line), and any line past
-     * this cap would be dropped on the next save — silently resetting those keys
-     * to their defaults. The full keybind config is ~380 lines already. */
-    static char lines[1024][256];
-    int   n = 0;
-    int   i;
-    int   found = 0;
-    FILE* f;
+    FILE*  f = fopen(s_configPath, "r");
+    char** lines = NULL;
+    int    n = 0, cap = 0;
+    char   chunk[512];
+    char*  cur = NULL;
+    size_t curLen = 0;
 
-    if (cfgKey == NULL || cfgKey[0] == '\0' || cfgValue == NULL)
-        return;
-
-    f = fopen(s_configPath, "r");
+    *outCount = 0;
     if (!f)
-        return;
-    while (n < (int)(sizeof(lines) / sizeof(lines[0])) &&
-           fgets(lines[n], sizeof(lines[n]), f))
-        n++;
+        return NULL;
+    while (fgets(chunk, sizeof(chunk), f))
+    {
+        size_t cl    = strlen(chunk);
+        char*  grown = (char*)realloc(cur, curLen + cl + 1);
+        if (!grown)
+            break;
+        cur = grown;
+        memcpy(cur + curLen, chunk, cl + 1);
+        curLen += cl;
+        if (cl > 0 && chunk[cl - 1] != '\n' && !feof(f))
+            continue;
+        if (n == cap)
+        {
+            int    ncap = cap ? cap * 2 : 1024;
+            char** more = (char**)realloc(lines, sizeof(char*) * (size_t)ncap);
+            if (!more)
+                break;
+            lines = more;
+            cap   = ncap;
+        }
+        lines[n++] = cur;
+        cur        = NULL;
+        curLen     = 0;
+    }
+    if (cur && n < cap)
+        lines[n++] = cur;
+    else
+        free(cur);
     fclose(f);
+    if (lines == NULL)
+        lines = (char**)malloc(sizeof(char*));
+    *outCount = n;
+    return lines;
+}
+
+static void PcConfig_FreeLines(char** lines, int n)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        free(lines[i]);
+    free(lines);
+}
+
+void PcConfig_SaveKeyValues(const char* const* keys, const char* const* values, int count)
+{
+    static char found[256];
+    char**      lines;
+    int         n = 0;
+    int         i, k;
+    FILE*       f;
+
+    if (keys == NULL || values == NULL || count <= 0)
+        return;
+    if (count > (int)sizeof(found))
+        count = (int)sizeof(found);
+    memset(found, 0, (size_t)count);
+
+    lines = PcConfig_ReadLines(&n);
+    if (!lines)
+        return;
 
     for (i = 0; i < n; i++)
     {
@@ -1435,22 +2480,112 @@ void PcConfig_SaveKeyValue(const char* cfgKey, const char* cfgValue)
         strncpy(key, p, kl);
         key[kl] = '\0';
         TrimWhitespace(key);
-        if (strcmp(key, cfgKey) == 0)
+        /* Every copy of a duplicated key is rewritten: the loader keeps the
+         * LAST one, so updating only the first lost the edit. */
+        for (k = 0; k < count; k++)
         {
-            snprintf(lines[i], sizeof(lines[i]), "%s = %s\n", cfgKey, cfgValue);
-            found = 1;
-            break;
+            if (keys[k] != NULL && values[k] != NULL && strcmp(key, keys[k]) == 0)
+            {
+                size_t need = strlen(keys[k]) + strlen(values[k]) + 5;
+                char*  line = (char*)malloc(need);
+                if (line)
+                {
+                    snprintf(line, need, "%s = %s\n", keys[k], values[k]);
+                    free(lines[i]);
+                    lines[i] = line;
+                }
+                found[k] = 1;
+                break;
+            }
         }
     }
 
     f = fopen(s_configPath, "w");
-    if (!f)
+    if (f)
+    {
+        for (i = 0; i < n; i++)
+            fputs(lines[i], f);
+        for (k = 0; k < count; k++)
+        {
+            if (!found[k] && keys[k] != NULL && keys[k][0] != '\0' && values[k] != NULL)
+                fprintf(f, "%s = %s\n", keys[k], values[k]);
+        }
+        fclose(f);
+    }
+    PcConfig_FreeLines(lines, n);
+}
+
+/* Custom key binds are not key = value lines, so they get their own writer:
+ * drop every existing bind line and its header, then re-append the section.
+ * They are written exactly as typed so a bind set can be copied out of the
+ * file, pasted into a message, and pasted back. */
+void PcConfig_SaveBindLines(const char* const* lines, int count)
+{
+    char** buf;
+    int    total = 0;
+    int    n = 0;
+    int    i;
+    FILE*  f;
+
+    buf = PcConfig_ReadLines(&total);
+    if (!buf)
         return;
+    for (i = 0; i < total; i++)
+    {
+        char* p = buf[i];
+        while (*p == 0x20 || *p == 0x09) p++;
+        if (strncmp(p, "bind ", 5) == 0 || strncmp(p, "BIND ", 5) == 0 ||
+            strncmp(p, "# --- Custom key binds", 22) == 0)
+        {
+            free(buf[i]);
+            continue;
+        }
+        buf[n++] = buf[i];
+    }
+
+    /* Trim trailing blank lines so the section does not drift down the file
+     * every time it is rewritten. */
+    while (n > 0)
+    {
+        char* p = buf[n - 1];
+        while (*p == 0x20 || *p == 0x09 || *p == 0x0D || *p == 0x0A) p++;
+        if (*p != 0)
+            break;
+        free(buf[--n]);
+    }
+
+    f = fopen(s_configPath, "w");
+    if (!f)
+    {
+        PcConfig_FreeLines(buf, n);
+        return;
+    }
     for (i = 0; i < n; i++)
-        fputs(lines[i], f);
-    if (!found)
-        fprintf(f, "%s = %s\n", cfgKey, cfgValue);
+        fputs(buf[i], f);
+    if (count > 0)
+    {
+        fputs("\n# --- Custom key binds (console: bind / unbind / unbindall) ---\n", f);
+        for (i = 0; i < count; i++)
+        {
+            if (lines[i] != NULL && lines[i][0] != 0)
+                fprintf(f, "%s\n", lines[i]);
+        }
+    }
     fclose(f);
+    PcConfig_FreeLines(buf, n);
+}
+
+void PcConfig_LetterboxToggle(void)
+{
+    g_PcConfig.cutsceneLetterbox = !g_PcConfig.cutsceneLetterbox;
+    PcConfig_SaveKeyValue("cutscene_letterbox", g_PcConfig.cutsceneLetterbox ? "1" : "0");
+}
+
+void PcConfig_SaveKeyValue(const char* cfgKey, const char* cfgValue)
+{
+    if (cfgKey == NULL || cfgKey[0] == '\0' || cfgValue == NULL)
+        return;
+    PcConfig_SaveKeyValues(&cfgKey, &cfgValue, 1);
 }
 
 void PcConfig_ApplyXaVolume(float norm)
@@ -1509,4 +2644,44 @@ const char* PcConfig_BindName(unsigned short btnFlag, int device, int scheme, in
         return "";
 
     return v;
+}
+
+int g_PcBindsGen = 0;
+
+static char* PcConfig_BindFieldIn(s_PcConfig* cfg, const char* key, int scheme, int* outPerScheme)
+{
+    size_t i;
+
+    if (outPerScheme) *outPerScheme = 0;
+    if (key == NULL)
+        return NULL;
+    for (i = 0; i < sizeof(s_SchemeBinds) / sizeof(s_SchemeBinds[0]); i++)
+    {
+        if (strcmp(key, s_SchemeBinds[i].key) == 0)
+        {
+            ControlScheme* sc = (scheme != 0) ? &cfg->altcam : &cfg->classic;
+            if (outPerScheme) *outPerScheme = 1;
+            return (char*)sc + s_SchemeBinds[i].off;
+        }
+    }
+    for (i = 0; i < sizeof(s_GlobalBinds) / sizeof(s_GlobalBinds[0]); i++)
+    {
+        if (strcmp(key, s_GlobalBinds[i].key) == 0)
+            return (char*)cfg + s_GlobalBinds[i].off;
+    }
+    return NULL;
+}
+
+char* PcConfig_BindField(const char* key, int scheme, int* outPerScheme)
+{
+    return PcConfig_BindFieldIn(&g_PcConfig, key, scheme, outPerScheme);
+}
+
+const char* PcConfig_BindDefault(const char* key, int scheme)
+{
+    const char* v;
+
+    if (!s_defaultsCaptured) { s_PcConfigDefaults = g_PcConfig; s_defaultsCaptured = 1; }
+    v = PcConfig_BindFieldIn(&s_PcConfigDefaults, key, scheme, NULL);
+    return v ? v : "";
 }

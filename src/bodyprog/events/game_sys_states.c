@@ -25,6 +25,12 @@ extern s_WorldEnvWork g_WorldEnvWork;
 #include "bodyprog/events/bodyprog_data_800A99B4.h"
 #include "bodyprog/events/events_main.h"
 #include "bodyprog/events/npc_main.h"
+#ifdef SH_PC_PORT
+#include "pc_pick.h"
+#include "pc_dark_harry.h"
+#include "pc_pause_menu.h"
+#include "lang_ar.h"
+#endif
 #include "bodyprog/events/radio.h"
 #include "bodyprog/demo.h"
 #include "bodyprog/gfx/map_effects.h"
@@ -153,6 +159,15 @@ void GameState_InGame_Update(void) // 0x80038BD4
             break;
     }
 
+#ifdef SH_PC_PORT
+    /* Pause left by a route other than its own exits (death, the debug save
+     * combo): the next pause must open fresh, and the capture must run again. */
+    if (g_SysWork.sysState != SysState_GamePaused && !Pc_PauseMenu_ReturnPending())
+    {
+        Pc_PauseMenu_Reset();
+    }
+#endif
+
     if (g_SysWork.sysState != SysState_Gameplay && g_SysWork.playerWork.player.health <= Q12(0.0f))
     {
         SysWork_StateSetNext(SysState_Gameplay);
@@ -175,10 +190,9 @@ void GameState_InGame_Update(void) // 0x80038BD4
     else
     {
 #ifdef SH_PC_PORT
-        /* On PSX, events run at a different timing cadence where g_DeltaTime=0
-         * during EventCallFunc is compensated by how often events fire.
-         * On PC, this causes cutscene timers to never advance. Use the raw
-         * delta time so timer-based cutscene steps can progress.
+        /* Outside gameplay retail hands every state 0 and lets its handler
+         * restore the clock. The port once gave them the raw clock instead,
+         * after cutscene timers were seen not to advance; see the last branch.
          *
          * EXCEPT SysState_ReadMessage: examining a memo (or anything in the
          * environment) pauses the world on PSX (see the note in
@@ -211,14 +225,23 @@ void GameState_InGame_Update(void) // 0x80038BD4
         {
             g_DeltaTime = Q12(0.0f);
 
-            if (g_MapEventData != NULL && g_MapEventData->activationType == TriggerActivationType_Button)
+            /* Not in attract demos: they were recorded against retail, which
+             * does restore the clock for some examines (demo 3's locked school
+             * door lets Harry settle into his idle pose behind the message). */
+            if (g_MapEventData != NULL && g_MapEventData->activationType == TriggerActivationType_Button &&
+                !(g_SysWork.sysFlags & SysFlag_DemoActive))
             {
                 g_DeltaTimeCpy = Q12(0.0f);
             }
         }
         else
         {
-            g_DeltaTime = g_DeltaTimeRaw;
+            /* Retail: 0, and each state's handler restores the clock from
+             * g_DeltaTimeCpy where its steps need time. The raw clock the port
+             * used here ran every event on top of that restore. The attract
+             * demos run their events and examines frame for frame like the PSX
+             * under this rule (2026-12-06; cutscenes being retested in play). */
+            g_DeltaTime = Q12(0.0f);
         }
 #else
         g_DeltaTime = Q12(0.0f);
@@ -268,6 +291,25 @@ void GameState_InGame_Update(void) // 0x80038BD4
     Demo_DemoRandSeedRestore();
 
     D_800A9A0C = ScreenFade_IsFinished() && Fs_QueueChunksLoad();
+
+#ifdef SH_PC_PORT
+    /* The world is projected live from here on this frame (world objects,
+     * Harry, the NPCs, then Gfx_InGameDraw). MainLoop sets the GTE anchor and
+     * the take-screen flag AFTER the state update, so on the first live frame
+     * after a pickup prompt both still held the item screen's values from the
+     * frozen frame before: Harry and the NPCs were projected 8 rows up (only
+     * the world chunks re-assert the anchor, in Gfx_InGameDraw), and the
+     * per-poly screen-edge cull solved its width with the take screen's pixel
+     * aspect, dropping the outermost polys -- the dark strips at the sides.
+     * Both are put back before anything live is projected. */
+    if (!(g_SysWork.bgmStatusFlags & BgmStatusFlag_Pause))
+    {
+        extern int g_PsxItemTakeActive;
+        extern s32 Pc_WorldAnchorOfy(void);
+        g_PsxItemTakeActive = 0;
+        SetGeomOffset(0, Pc_WorldAnchorOfy());
+    }
+#endif
 
     if (!(g_SysWork.bgmStatusFlags & BgmStatusFlag_Pause) && g_MapOverlayHdr.updateWorldObjects != NULL)
     {
@@ -363,6 +405,10 @@ void GameState_InGame_Update(void) // 0x80038BD4
              * back negative — fixed at the lookup itself (PC_FOG_VTX_RAMP
              * in bodyprog_80055028.c), so the full fog+lighting pipeline
              * is safe for characters. */
+            Pc_Pick_CharaPreDraw(&g_SysWork.playerWork.player, -1, g_SysWork.playerBoneCoords);
+            /* Dark Harry easter egg (pc_dark_harry.c): drawn here with the
+             * other world characters. No-op unless he is present. */
+            Pc_DarkHarry_Draw();
             func_8003DA9C(Chara_Harry, g_SysWork.playerBoneCoords, 1, g_SysWork.playerWork.player.timer_C6, 0);
 #else
             func_8003DA9C(Chara_Harry, g_SysWork.playerBoneCoords, 1, g_SysWork.playerWork.player.timer_C6, 0);
@@ -377,6 +423,11 @@ void GameState_InGame_Update(void) // 0x80038BD4
         Game_NpcUpdate();
         func_8005E89C();
         Ipd_CloseRangeChunksInit();
+#ifdef SH_PC_PORT
+        /* Last point in the gameplay update, so every map/event caller has had
+         * its chance to write a positional sfx this frame. */
+        { extern void Pc_3dAudio_SustainPositionalLoops(void); Pc_3dAudio_SustainPositionalLoops(); }
+#endif
         Gfx_InGameDraw(1);
 #ifdef SH_PC_PORT
         /* The world is in the OT for this frame, so the fog-colored clear behind
@@ -394,7 +445,11 @@ void GameState_InGame_Update(void) // 0x80038BD4
         {
             extern int g_PcHorPlusEnabled, g_PcMapScreenActive, g_PsxSkipFramebufferStore;
             extern int g_PcWorldHorPlus;
-            if (!g_PcMapScreenActive && !g_PsxSkipFramebufferStore)
+            /* Same exemption as MainLoop's gate: the ending raises the protect
+             * flag for its palettes while drawing a 3D cutscene. */
+            const int cutsceneLive = ((g_SysWork.sysFlags & SysFlag_CutsceneActive) ||
+                                      g_SysWork.cutsceneBorderState != CutsceneBorderState_None) ? 1 : 0;
+            if (!g_PcMapScreenActive && !(g_PsxSkipFramebufferStore && !cutsceneLive))
                 g_PcHorPlusEnabled = 1;
             /* Record what the world is actually being drawn with, for HUD
              * elements that lay out before this point in the frame. */
@@ -421,13 +476,17 @@ void SysState_Gameplay_Update(void) // 0x80038BD4
         if (Pc_RandoSettings_IsOpen())
         {
             const s_ControllerConfig* cc = &g_GameWorkPtr->config.controllerConfig;
+            /* Same as the quick menu: the panel handles the mouse itself, so
+             * pad bits a mouse bind is producing must not act a second time. */
+            extern unsigned int Pc_MouseCursor_BoundPadBits(void);
+            const unsigned int  mouseBits = Pc_MouseCursor_BoundPadBits();
             Pc_RandoSettings_Update(
-                (g_Controller0->pulsedBtnFlags  & ControllerFlag_LStickUp)    != 0,
-                (g_Controller0->pulsedBtnFlags  & ControllerFlag_LStickDown)  != 0,
-                (g_Controller0->pulsedBtnFlags  & ControllerFlag_LStickLeft)  != 0,
-                (g_Controller0->pulsedBtnFlags  & ControllerFlag_LStickRight) != 0,
-                (g_Controller0->clickedBtnFlags & (cc->enter | cc->action))   != 0,
-                (g_Controller0->clickedBtnFlags & (cc->cancel | cc->map))     != 0);
+                (g_Controller0->pulsedBtnFlags  & ~mouseBits & ControllerFlag_LStickUp)    != 0,
+                (g_Controller0->pulsedBtnFlags  & ~mouseBits & ControllerFlag_LStickDown)  != 0,
+                (g_Controller0->pulsedBtnFlags  & ~mouseBits & ControllerFlag_LStickLeft)  != 0,
+                (g_Controller0->pulsedBtnFlags  & ~mouseBits & ControllerFlag_LStickRight) != 0,
+                (g_Controller0->clickedBtnFlags & ~mouseBits & (cc->enter | cc->action))   != 0,
+                (g_Controller0->clickedBtnFlags & ~mouseBits & (cc->cancel | cc->map))     != 0);
             g_Controller0->clickedBtnFlags = 0;
             g_Controller0->pulsedBtnFlags  = 0;
             return;
@@ -471,11 +530,28 @@ void SysState_Gameplay_Update(void) // 0x80038BD4
         return;
     }
 
+#ifdef SH_PC_PORT
+    /* A lit room has no flashlight flag of its own; pc_match.c gives it one. */
+    if (g_Controller0->clickedBtnFlags & g_GameWorkPtr->config.controllerConfig.light &&
+        (g_SysWork.field_2388.field_154.effectsInfo_0.field_0.s_field_0.field_0 & (1 << 1) ||
+         g_SysWork.field_2388.isFlashlightUnavailable_16))
+    {
+        extern int  Pc_Match_OnLightButton(void);
+        extern int  Pc_LitRoom_FlashlightAllowed(void);
+        extern void Pc_LitRoom_NoteFlashlight(void);
+        if (!Pc_Match_OnLightButton() && Pc_LitRoom_FlashlightAllowed())
+        {
+            Game_FlashlightToggle();
+            Pc_LitRoom_NoteFlashlight();
+        }
+    }
+#else
     if (g_Controller0->clickedBtnFlags & g_GameWorkPtr->config.controllerConfig.light &&
         g_SysWork.field_2388.field_154.effectsInfo_0.field_0.s_field_0.field_0 & (1 << 1))
     {
         Game_FlashlightToggle();
     }
+#endif
 
 #ifdef SH_PC_PORT
     /* Randomizer: the Map button opens the settings panel on a quick TAP and the
@@ -585,7 +661,9 @@ void SysState_Gameplay_Update(void) // 0x80038BD4
 
 void SysState_GamePaused_Update(void) // 0x800391E8
 {
+#ifndef SH_PC_PORT
     static s32 D_800A9A68 = 0;
+#endif
 
 #ifdef SH_PC_PORT
     /* Make pause actually pause. `BgmStatusFlag_Pause` is misleadingly named:
@@ -612,6 +690,7 @@ void SysState_GamePaused_Update(void) // 0x800391E8
     }
 #endif
 
+#ifndef SH_PC_PORT
     D_800A9A68 += g_DeltaTimeRaw;
     if (!((D_800A9A68 >> 11) & (1 << 0)))
     {
@@ -625,7 +704,7 @@ void SysState_GamePaused_Update(void) // 0x800391E8
     }
 
     func_80091380();
-#ifndef SH_PC_PORT
+
     /* PSX keeps the clear-time clock running while paused; PC-port QoL: freeze it
      * so a pause doesn't inflate the ending results time. */
     Game_TimerUpdate();
@@ -648,7 +727,9 @@ void SysState_GamePaused_Update(void) // 0x800391E8
                                        ControllerFlag_LStickLeft)) &&
         (g_Controller0->clickedBtnFlags & ControllerFlag_L3))
     {
+#ifndef SH_PC_PORT
         D_800A9A68 = 0;
+#endif
         SD_Call(4);
         g_MapEventParam = 0;
 #ifdef SH_PC_PORT
@@ -656,31 +737,38 @@ void SysState_GamePaused_Update(void) // 0x800391E8
             extern int g_PcFreezeReleasePending;
             g_PcFreezeReleasePending = 1;
         }
+        Pc_PauseMenu_Reset();
 #endif
         SysWork_StateSetNext(SysState_SaveMenu1);
         return;
     }
 
+#ifdef SH_PC_PORT
+    Pc_PauseMenu_Update();
+#else
     if (g_Controller0->clickedBtnFlags & g_GameWorkPtr->config.controllerConfig.pause)
     {
         D_800A9A68 = 0;
 
         SD_Call(4);
-#ifdef SH_PC_PORT
-        /* Releasing on this tick showed one bare fog-colored frame: the world
-         * draw is still gated off by the BgmStatusFlag_Pause set above. Hand the
-         * release to MainLoop, which waits for a tick that drew. */
-        {
-            extern int g_PcFreezeReleasePending;
-            g_PcFreezeReleasePending = 1;
-        }
-#endif
         SysWork_StateSetNext(SysState_Gameplay);
     }
+#endif
 }
 
 void SysState_OptionsMenu_Update(void) // 0x80039344
 {
+#ifdef SH_PC_PORT
+    /* Entered from the pause menu: the world stays frozen behind the fade, as
+     * it is in pause, until the options screen takes over. */
+    if (Pc_PauseMenu_ReturnPending())
+    {
+        extern int g_PsxPresentLastFrame;
+        g_SysWork.bgmStatusFlags |= BgmStatusFlag_Pause;
+        g_PsxPresentLastFrame     = 1;
+    }
+#endif
+
     switch (g_SysWork.sysStateSteps[0])
     {
         case 0:
@@ -976,10 +1064,53 @@ void SysState_Fmv_Update(void) // 0x80039A58
             break;
     }
 
+#ifdef SH_PC_PORT
+    /* Time since the movie was asked for, for the wait below. */
+    g_SysWork.sysStateSteps[1] += (g_DeltaTimeRaw > Q12(0.0f)) ? g_DeltaTimeRaw : TIMESTEP_60_FPS;
+#endif
+
     if (D_800A9A0C == 0)
     {
         return;
     }
+
+#ifdef SH_PC_PORT
+    /* The console cannot start a movie before the movie player has come off the
+     * disc, and for as long as that takes the frame loop keeps running the map's
+     * music. Rooms that open with a movie count on it. Here the player is ready
+     * at once and the movie then blocks the loop, so whatever the music had
+     * reached is what plays under the whole movie.
+     *
+     * A track that starts with its movie never got that far. Its layers all
+     * start at volume 0 and stay there until Bgm_Update's first volume pass,
+     * four frames after the room first asks for it, and the movie began a frame
+     * before that pass: the track ran silent underneath. That was the music of
+     * Lisa's introduction (alternate hospital examination room, track 31,
+     * layer 2). It only happens when another track was playing just before,
+     * which is every real playthrough: Bgm_Update then spends one more frame
+     * noticing the old track has stopped. Started fresh on the map the pass
+     * lands a frame earlier and the music plays, so test this from a real save.
+     *
+     * The sewer under the amusement park is the slow version: its track starts
+     * on arrival with one layer fading in over a second and a half, the arrival
+     * movie fires at once, and the console's wait is what lets that layer come
+     * up underneath.
+     *
+     * So the movie waits, on a screen that is already black, while the map is
+     * still bringing music up. For a track's first volume pass that is a frame
+     * or two. For a fade it is no longer than the console itself takes from
+     * asking for a movie to playing it: 38 sectors of movie player at double
+     * speed after a seek across the disc from the map's data, about three
+     * quarters of a second, the fade to black included because the console
+     * reads during it. Both are bounded, and nothing is held when no music is
+     * coming up. */
+    if ((Pc_Bgm_StartPending() && g_SysWork.sysStateSteps[2] < 30) ||
+        (Pc_Bgm_LayerRising() && g_SysWork.sysStateSteps[1] < Q12(0.75f)))
+    {
+        g_SysWork.sysStateSteps[2]++;
+        return;
+    }
+#endif
 
     // Copy framebuffer into `IMAGE_BUFFER_0` before movie playback.
     DrawSync(SyncMode_Wait);
@@ -1059,6 +1190,16 @@ void SysState_LoadArea_Update(void) // 0x80039C40
         /* Retail plays the door-open SFX under the fade, not after it. */
         SD_Call(SFX_PAIRS[g_SysWork.sfxPairIdx_2283].sfx_0);
 
+        /* An elevator door's pair has no closing sound. Its second sound is the
+         * two SFX GameState_LoadMapScreen_Update plays 21 frames after the one
+         * above, and retail starts that count on this same frame -- so it is
+         * armed here, with the SFX, rather than once the fade has finished. */
+        if (g_SysWork.sfxPairIdx_2283 == SfxPairIdx_7)
+        {
+            D_800BCDD4          = 0;
+            g_SysWork.sysFlags |= SysFlag_LoadActive;
+        }
+
         /* Attract demos consume one recorded input entry per frame, so extra
          * frames desync the recording -- they keep today's presentation and must
          * not get a fade nothing waits for. A scripted scene that already handed
@@ -1074,6 +1215,24 @@ void SysState_LoadArea_Update(void) // 0x80039C40
              * a deliberate fade without dominating a transition whose load is now
              * fast. Console: TXNFADE <seconds>. */
             g_ScreenFadeTimestep = g_PcTxnFadeTimestep;
+        }
+    }
+    else if (g_SysWork.sysFlags & SysFlag_LoadActive)
+    {
+        /* Retail has no out-fade: its load screen begins the frame after the
+         * door-open SFX, and that screen is the only thing that advances the
+         * count. The frames spent fading here are those same frames, so they
+         * have to count as well. Left to the load screen alone, a door that
+         * loads in a handful of frames never reached 21 and the elevator's
+         * sound went off two or three doors later instead. */
+        D_800BCDD4++;
+
+        if (D_800BCDD4 >= 21)
+        {
+            g_SysWork.sysFlags &= ~SysFlag_LoadActive;
+
+            SD_Call(Sfx_Unk1502);
+            SD_Call(Sfx_Unk1501);
         }
     }
 
@@ -1114,13 +1273,13 @@ void SysState_LoadArea_Update(void) // 0x80039C40
 
 #ifndef SH_PC_PORT
     SD_Call(SFX_PAIRS[g_SysWork.sfxPairIdx_2283].sfx_0);
-#endif
 
     if (g_SysWork.sfxPairIdx_2283 == SfxPairIdx_7)
     {
         D_800BCDD4            = 0;
         g_SysWork.sysFlags |= SysFlag_LoadActive;
     }
+#endif
 
     D_800BCDB0 = g_MapOverlayHdr.mapPoints[g_MapEventData->eventParam];
 
@@ -1585,7 +1744,11 @@ void SysState_GameOver_Update(void) // 0x8003A52C
             SysWork_StateStepIncrement(0);
 
         case 3:
+#ifdef SH_PC_PORT
+            Gfx_StringSetPosition(PC_AR_USA(190, SCREEN_POSITION_X(32.5f)), SCREEN_POSITION_Y(43.5f));
+#else
             Gfx_StringSetPosition(SCREEN_POSITION_X(32.5f), SCREEN_POSITION_Y(43.5f));
+#endif
             Gfx_StringDraw("\aGAME_OVER", DEFAULT_MAP_MESSAGE_LENGTH);
 #ifdef SH_PC_PORT
             /* field_28 counts RENDERED frames against a 30fps-authored hold
@@ -1613,7 +1776,11 @@ void SysState_GameOver_Update(void) // 0x8003A52C
             break;
 
         case 4:
+#ifdef SH_PC_PORT
+            Gfx_StringSetPosition(PC_AR_USA(190, SCREEN_POSITION_X(32.5f)), SCREEN_POSITION_Y(43.5f));
+#else
             Gfx_StringSetPosition(SCREEN_POSITION_X(32.5f), SCREEN_POSITION_Y(43.5f));
+#endif
             Gfx_StringDraw("\aGAME_OVER", DEFAULT_MAP_MESSAGE_LENGTH);
             SysWork_StateStepIncrementAfterFade(2, true, 0, Q12(2.0f), false);
             break;

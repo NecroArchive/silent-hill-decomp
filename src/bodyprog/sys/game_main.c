@@ -5,6 +5,8 @@
 #include "pc_config.h"
 #include "xa_player.h"
 #include "pc_msg_voice.h"
+#include "pc_dark_harry.h"
+#include "pc_pause_menu.h"
 #include <SDL_timer.h>
 #include <math.h>
 extern void PsyX_EndScene(void);
@@ -14,11 +16,18 @@ extern int g_PcHorPlusEnabled;
 extern int g_PsxSkipFramebufferStore;
 extern int g_PcAllowDebugControls;
 int g_PcMapScreenActive = 0; /* set while paper-map overlay is displayed */
+extern int  g_PsyX_FrameInterp;
+extern void PsyX_FrameInterp_CaptureWorld(const short* rot, const int* trans, int worldValid, int tickHz);
+extern void PsyX_FrameInterp_SetActors(const int* xyz, const int* ids, int count);
 
 /* 1 once this frame's Gfx_InGameDraw has submitted the world. The fog-colored
  * clear is only correct on a frame that actually drew the world behind it; on a
  * frame that drew nothing it IS the visible image, which is the grey flash. */
 int g_PcWorldDrawnThisFrame = 0;
+/* How often MainLoop is producing frames right now, for frame
+ * interpolation: it has to know how long a tick lasts to space the frames
+ * it adds. 0 = uncapped. */
+static int s_PcFrameTickHz = 0;
 
 /* The framing the WORLD was last actually drawn with. HUD elements that lay
  * themselves out earlier in the frame than the world is submitted (the minimap
@@ -39,6 +48,17 @@ int g_PcHorPlusGate = 0;
 /* Set by a freeze-frame state (pause, map messages) when it hands control back,
  * instead of dropping g_PsxPresentLastFrame on the spot. See the release below. */
 int g_PcFreezeReleasePending = 0;
+/* Set by open_main when a blocking FMV returns. The movie's whole runtime lands
+ * in the next frame's dt; the game clock never ran during it on PSX either, so
+ * it must not become cutscene catch-up debt. */
+int g_PcFmvClockDiscard = 0;
+
+/* [SLOWFRAME] phase clocks. A stall report needs to say WHICH part of the frame
+ * took the time -- "worst=9470ms" in [PERF] separates a stall from slow
+ * rendering and then stops being useful. Stamped at five fixed points in the
+ * loop and read back only on a frame over the threshold, so this costs five
+ * SDL_GetTicks calls a frame and prints nothing on a healthy run. */
+static unsigned int s_sfTop, s_sfUpdStart, s_sfUpdEnd, s_sfFsqEnd, s_sfSwapEnd;
 #include <stdio.h>
 #include <SDL_scancode.h>
 #include <SDL_mouse.h>
@@ -112,6 +132,10 @@ static s32 g_PrevVBlanks = 0;
 static PACKET* s_PcPacketBufs[2] = { NULL, NULL };
 static PACKET* s_PcPacketBufEnds[2] = { NULL, NULL };
 
+/* Bytes of primitives the frame's state update wrote: how much the frame
+ * draws, which is what set the console's frame time (xa_seek_model.c). */
+int g_PcFramePacketBytes = 0;
+
 /* Exposes the active packet arena's end so the wide-LM drawer (pc_wide_lm_draw.c)
  * can bounds-check every emit — the GsOUT_PACKET_P arena has no emit-time guard,
  * and a dense modded model can emit far more prims than any stock walker. */
@@ -162,6 +186,7 @@ int g_DebugCamEnabled = 0;  /* 0 = normal camera, 1 = debug camera */
 int g_DebugFogDisabled = 0; /* 0 = fog normal, 1 = fog forced off (debug cam only) */
 int g_DebugNoWallCollision = 0;  /* 0 = wall collision on, 1 = walk through walls */
 int g_PcGodMode = 0;             /* 1 = god mode: no combat damage + health held full. ONE shared flag toggled by the `god` console cmd AND debug key 7, so turning it off either way fully disables it. */
+int g_PcInfiniteAmmo = 0;        /* 1 = firing does not spend ammo. Suppresses the two decrements and lets an empty clip fire; never writes to the inventory, so no round is ever added or removed. */
 int g_DebugNoFloorCollision = 0; /* 0 = floor collision on, always on (toggle removed) */
 int g_DebugThirdPersonCam = 0;   /* 0 = game camera, 1 = static third-person follow cam */
 int g_DebugNoTarget = 0;         /* 0 = normal AI detection, 1 = enemies ignore Harry */
@@ -180,6 +205,14 @@ s32 g_DebugAnimRate    = Q12(15.0f); /* loop playback rate (q19_12 kf/sec @30fps
 int g_DebugViewNpcSlot = -1;     /* keyframe viewer target: -1 = Harry, else g_SysWork.npcs[] slot */
 int g_DebugAnimPlayGen = 0;      /* bumped on each play (re)start so the loop cursor re-seeds */
 s32 g_TpsCamYaw = 0;             /* TPS orbit yaw (Q12), independent from Harry's body */
+/* Pixels of mouse travel the look code has seen, accumulated for the life of
+ * the process. Read by pc_dark_harry.c, which must NOT call
+ * SDL_GetRelativeMouseState itself -- the call in Pc_TpsCamera_Apply is the
+ * only place gameplay drains the accumulator, so a second reader would eat the
+ * camera's own motion. A running total rather than a per-frame flag, because a
+ * flag would sit latched at "moved" on every frame that code does not run (the
+ * classic camera, where the mouse steers nothing at all). */
+unsigned g_PcMouseLookTravel = 0;
 s32 g_TpsCamPitch = 0;           /* TPS orbit pitch (Q12) */
 /* Camera eye + forward (unit Q12) published each frame by Pc_TpsCamera_Apply for
  * free-aim: the aim ray is cast from g_TpsCamPos along g_TpsCamFwd (screen-center
@@ -191,6 +224,7 @@ VECTOR3 g_TpsCamFwd = { 0, 0, Q12(1.0f) };
  * between his arms. Captured via the L cam-pos log key or the numpad tuner. */
 extern int g_PcFpsCam;
 VECTOR3 g_PcFpsOffset = { -29, -6836, 919 }; /* FPS eye BASELINE in Harry's BODY frame (all weapons); vx=right, vy=up(neg), vz=forward. Head-follow sway rides on top. */
+VECTOR3 g_PcAltCamViewFwd = { 0, 0, 4096 }; /* TPS/OTS view-forward, WORLD space Q12, for the flashlight_follow_aim beam */
 VECTOR3 g_PcFpsViewFwd = { 0, 0, 4096 };     /* FPS view-forward, WORLD space Q12; published each FPS frame for the head-mounted flashlight */
 VECTOR3 g_PcFpsEyePos  = { 0, 0, 0 };        /* FPS eye WORLD pos (Q19.12); flashlight origin in FPS */
 VECTOR3 g_PcFlashlightShadowWorld = { 0, 0, 0 }; /* physical flashlight WORLD pos (Q19.12), captured before the FPS eye-override; drives the shadow-map light so FPS shadows match third person */
@@ -219,12 +253,6 @@ static VECTOR3 g_DebugCamPos;
 static VECTOR3 g_DebugCamLookAt;
 static q3_12 g_DebugCamAngleY = 0;
 static q3_12 g_DebugCamAngleX = 0; /* pitch/tilt: positive = look down, negative = look up */
-static VECTOR3 g_DebugCamSavedHarryPos; /* Harry's position when debug cam was enabled */
-static s32 g_DebugCamSavedHarryPosY;    /* Separate Y for collision restore */
-/* Which room the snapshot above belongs to. A snapshot is only valid for the
- * room it was taken in -- see Pc_FreeCam_Apply. */
-static s8  g_DebugCamSavedMapIdx  = -1;
-static s8  g_DebugCamSavedRoomIdx = -1;
 
 
 /* FPS eye position actually applied this frame; read by the L-key re-log so its
@@ -569,6 +597,11 @@ static void Pc_TpsCamera_Apply(void)
 
     /* Aim zoom: ease the orbit distance in while aiming a gun, so the shot lines
      * up better. tps_aim_zoom config gates it (on by default). */
+    /* Closest the orbit may sit to the pivot. TP_DIST_AIM_MAX is as near as the
+     * game's own dolly ever goes, so it is the right floor: with both sliders at
+     * +200 the two offsets would otherwise compound to a NEGATIVE radius and put
+     * the camera through Harry and out the other side. */
+#define TP_DIST_MIN TP_DIST_AIM_MAX
     static s32 s_tpDist = TP_DIST;
     static s32 s_otsOff  = 0;   /* camera lateral (X) offset ease; reset on mode entry */
     static s32 s_otsOffY = 0;   /* camera vertical (Y) offset ease */
@@ -590,20 +623,40 @@ static void Pc_TpsCamera_Apply(void)
          * camera at TP_DIST (no zoom), 100% (the default) lands on TP_DIST_AIM (the
          * original zoom), 200% goes all the way to TP_DIST_AIM_MAX (twice as far
          * in). Linear across the whole range. */
-        float zoomPctF = (g_ControlStyle == ControlStyle_Ots) ? g_PcConfig.otsAimZoom
-                                                              : g_PcConfig.tpsAimZoom;
-        s32 pct = (s32)(zoomPctF + (zoomPctF < 0.0f ? -0.5f : 0.5f));
+        int   ots      = (g_ControlStyle == ControlStyle_Ots);
+        float zoomPctF = ots ? g_PcConfig.otsAimZoom  : g_PcConfig.tpsAimZoom;
+        float restPctF = ots ? g_PcConfig.otsRestZoom : g_PcConfig.tpsRestZoom;
+        s32 pct     = (s32)(zoomPctF + (zoomPctF < 0.0f ? -0.5f : 0.5f));
+        s32 restPct = (s32)(restPctF + (restPctF < 0.0f ? -0.5f : 0.5f));
+        s32 step    = TP_DIST - TP_DIST_AIM_MAX; /* the full dolly travel */
+        s32 restDist;
         s32 aimDist;
         s32 target;
 
         if (pct < -200) pct = -200;
         if (pct >  200) pct =  200;
+        if (restPct < -200) restPct = -200;
+        if (restPct >  200) restPct =  200;
+
+        /* The RESTING distance, on the same axis and the same scale as the aim
+         * dolly: 0% (the default) is the original TP_DIST, so this is a no-op
+         * until someone moves it. Widening the FOV to get closer flattens the
+         * depth cues; moving the camera does not, which is the point of it. */
+        restDist = TP_DIST - ((step * restPct) / 200);
 
         /* Negative = pull the aim camera BACK past the rest distance (wider view);
-         * +200 = as close as the dolly goes. Stays positive across the range
-         * (at -200, TP_DIST + (TP_DIST - TP_DIST_AIM_MAX)). */
-        aimDist = TP_DIST - (((TP_DIST - TP_DIST_AIM_MAX) * pct) / 200);
-        target  = isAiming ? aimDist : TP_DIST;
+         * +200 = as close as the dolly goes. Measured FROM the resting distance,
+         * which is what "0 = no zoom (rest distance)" has always meant -- with
+         * rest at its default this is the original expression unchanged. */
+        aimDist = restDist - ((step * pct) / 200);
+
+        /* Never let either end reach the pivot: at the extremes of both sliders
+         * the two offsets compound, and a non-positive orbit radius puts the
+         * camera inside Harry. */
+        if (restDist < TP_DIST_MIN) restDist = TP_DIST_MIN;
+        if (aimDist  < TP_DIST_MIN) aimDist  = TP_DIST_MIN;
+
+        target  = isAiming ? aimDist : restDist;
         s_tpDist += (target - s_tpDist) >> 3;
     }
 
@@ -617,10 +670,15 @@ static void Pc_TpsCamera_Apply(void)
          * accumulator (below) so the view doesn't jump when the console closes. */
         extern int g_PcConsoleInputActive;
         extern int g_PcQuickOptionsActive;
-        int frozen = g_PcConsoleInputActive || g_PcQuickOptionsActive;
+        /* A presented freeze-frame (pickup prompt, map message, pause) is a
+         * frozen view too: turning the camera under it moved the world the
+         * player then came back to. */
+        extern int g_PsxPresentLastFrame;
+        int frozen = g_PcConsoleInputActive || g_PcQuickOptionsActive || g_PsxPresentLastFrame;
 
         SDL_GetRelativeMouseState(&mdx, &mdy);
         if (frozen) { mdx = 0; mdy = 0; }
+        g_PcMouseLookTravel += (unsigned)((mdx < 0 ? -mdx : mdx) + (mdy < 0 ? -mdy : mdy));
         /* Mouse-RIGHT (mdx>0) → += yaw → view rotates right.
          * Mouse-UP (mdy<0) → pitch up by default; invert_mouse_y flips it. */
         {
@@ -660,8 +718,8 @@ static void Pc_TpsCamera_Apply(void)
         }
 
         g_TpsCamYaw = Q12_ANGLE_NORM_U(g_TpsCamYaw + Q12_ANGLE(360.0f));
-        /* Tighter clamp on the look-down side so the camera doesn't rise far
-         * over Harry's head. */
+        /* Look-down stops at 50 degrees so the orbit doesn't rise far over
+         * Harry's head. */
         if (g_PcFpsCam) {
             /* First-person: allow looking down at the legs / up toward the sky,
              * but stay short of straight up/down so the forward vector + the
@@ -682,7 +740,7 @@ static void Pc_TpsCamera_Apply(void)
                     g_TpsCamYaw = Q12_ANGLE_NORM_U(tp_hr->rotation.vy - Q12_ANGLE(90.0f) + Q12_ANGLE(360.0f));
             }
         } else {
-            if (g_TpsCamPitch < -Q12_ANGLE(40.0f)) g_TpsCamPitch = -Q12_ANGLE(40.0f);
+            if (g_TpsCamPitch < -Q12_ANGLE(50.0f)) g_TpsCamPitch = -Q12_ANGLE(50.0f);
             if (g_TpsCamPitch >  Q12_ANGLE(50.0f)) g_TpsCamPitch =  Q12_ANGLE(50.0f);
         }
     }
@@ -747,15 +805,8 @@ static void Pc_TpsCamera_Apply(void)
                 {
                     static Uint32 s_lastMoveMs = 0;
                     Uint32 now   = SDL_GetTicks();
-                    s32    held2 = g_Controller0->heldBtnFlags;
-                    int    moving = (g_sdlKeyboardState[SDL_SCANCODE_W] != 0) ||
-                                    (g_sdlKeyboardState[SDL_SCANCODE_A] != 0) ||
-                                    (g_sdlKeyboardState[SDL_SCANCODE_S] != 0) ||
-                                    (g_sdlKeyboardState[SDL_SCANCODE_D] != 0) ||
-                                    (held2 & (ControllerFlag_LStickUp   | ControllerFlag_LStickDown  |
-                                              ControllerFlag_LStickLeft | ControllerFlag_LStickRight |
-                                              ControllerFlag_DpadUp     | ControllerFlag_DpadDown    |
-                                              ControllerFlag_DpadLeft   | ControllerFlag_DpadRight));
+                    extern int Pc_AltCamMoveInput(void);
+                    int    moving = Pc_AltCamMoveInput();
                     Uint32 still;
                     if (moving) s_lastMoveMs = now;
                     still = now - s_lastMoveMs;
@@ -995,6 +1046,9 @@ static void Pc_TpsCamera_Apply(void)
             tpLookAt.vx = tpCamPos.vx + (s32)((s64)TP_LOOKAT_DIST * fwdX >> 12);
             tpLookAt.vy = anchorY     + (s32)((s64)TP_LOOKAT_DIST * fwdY >> 12);
             tpLookAt.vz = tpCamPos.vz + (s32)((s64)TP_LOOKAT_DIST * fwdZ >> 12);
+            g_PcAltCamViewFwd.vx = fwdX;
+            g_PcAltCamViewFwd.vy = fwdY;
+            g_PcAltCamViewFwd.vz = fwdZ;
         }
         #undef TP_LOOKAT_DIST
 
@@ -1224,14 +1278,18 @@ static int Kf_HoldRepeat(int cur, int prev, Uint32* pressMs, Uint32* lastMs)
 }
 
 /* ---- Free camera (Numpad * / quick options "Free camera") -------------
- * Mouse look + W/A/S/D, Space up, C down, Shift fast, Ctrl slow. Harry stays
- * frozen where he was (his pad input is swallowed while it is on, see the
- * pad-suppression block in MainLoop) so the keys fly the camera only. Shared
- * by the key and the quick options row, and applied on every early-return
- * path of DebugCamera_Update so it also works with debug keys off and holds
- * its view while the quick options / console are open. */
-#define FC_MOVE_SPEED  192  /* Q12 units per 60 fps frame */
-#define FC_VERT_SPEED  128
+ * Photo-mode style: mouse look, W/A/S/D move, E/Q up/down, wheel speed,
+ * Shift fast, Ctrl slow, Space steady, comma cruise, H hides the controls
+ * panel (pc_freecam_hud.c). Harry stays where he is (his pad input is
+ * swallowed while it is on, see the pad-suppression block in MainLoop). Moving
+ * him is not offered: chunk streaming, texture claims and the whole-map
+ * outdoor gate all key off his cell, so relocating him mid-flight dropped
+ * large parts of the town. Shared by the key and the quick options
+ * row, and applied on every early-return path of DebugCamera_Update so it also
+ * works with debug keys off and holds its view while the quick options /
+ * console are open. */
+#define FC_MOVE_SPEED  640  /* Q12 units per 60 fps frame at x1 (~9u/s) */
+#define FC_VERT_SPEED  384
 #define FC_MOUSE_YAW   6    /* Q12 angle units per mouse pixel */
 #define FC_MOUSE_PITCH 4
 /* Controller look tuning for the free camera; mirrors the TPS cam's
@@ -1240,15 +1298,27 @@ static int Kf_HoldRepeat(int cur, int prev, Uint32* pressMs, Uint32* lastMs)
 #define FC_STICK_YAW      40
 #define FC_STICK_PITCH    28
 #define FC_PITCH_MAX   900  /* ~79 degrees either way */
+/* Ease times (seconds) toward the wanted velocity / look rate. Free flight
+ * stays responsive; steady is long enough to hide hand jitter on a pan. */
+#define FC_EASE_MOVE   0.12f
+#define FC_EASE_STEADY 0.60f
+#define FC_EASE_LOOK   0.25f
+#define FC_STEADY_MUL  0.25f
+#define FC_SPEED_MIN   (1.0f / 32.0f)
+#define FC_SPEED_MAX   32.0f
 
-/* The saved position is only meaningful in the room it was taken in. */
-static int Pc_FreeCam_SnapshotValid(void)
-{
-    if (g_GameWork.gameState != GameState_InGame || !g_SavegamePtr)
-        return 0;
-    return g_SavegamePtr->mapIdx     == g_DebugCamSavedMapIdx &&
-           g_SavegamePtr->mapRoomIdx == g_DebugCamSavedRoomIdx;
-}
+/* Read by the controls panel (pc_freecam_hud.c). */
+int   g_PcFreeCamHudHidden = 0;
+int   g_PcFreeCamSteady    = 0;
+int   g_PcFreeCamCruise    = 0;
+float g_PcFreeCamSpeedMul  = 1.0f;
+
+static float         s_fcVel[3];      /* Q12 units per second */
+static float         s_fcCruiseVel[3];
+static float         s_fcYaw, s_fcPitch; /* fractional shadows of g_DebugCamAngleY/X */
+static float         s_fcLookVel[2];
+static float         s_fcTrackYaw, s_fcTrackPitch;
+static unsigned char s_fcKeyPrev[2];
 
 void Pc_FreeCam_Set(int on)
 {
@@ -1257,51 +1327,97 @@ void Pc_FreeCam_Set(int on)
         return;
     g_DebugCamEnabled = on;
     if (on) {
+        extern int  g_PsyX_WheelNotches;
+        extern void Pc_FreeCamHud_Preload(void);
         /* Start from the current camera so switching on is seamless. */
         vcGetNowCamPos(&g_DebugCamPos);
         g_DebugCamAngleY = g_SysWork.cameraAngleY;
         g_DebugCamAngleX = 0;
         g_DebugCamInited = 1;
-        g_DebugCamSavedHarryPos  = g_SysWork.playerWork.player.position;
-        g_DebugCamSavedHarryPosY = g_SysWork.playerWork.player.properties.player.groundHeight;
-        g_DebugCamSavedMapIdx    = g_SavegamePtr ? g_SavegamePtr->mapIdx     : -1;
-        g_DebugCamSavedRoomIdx   = g_SavegamePtr ? g_SavegamePtr->mapRoomIdx : -1;
+        s_fcYaw   = (float)(g_DebugCamAngleY & 0xFFF);
+        s_fcPitch = 0.0f;
+        memset(s_fcVel, 0, sizeof(s_fcVel));
+        memset(s_fcLookVel, 0, sizeof(s_fcLookVel));
+        /* Held keys must be released before they toggle anything. */
+        memset(s_fcKeyPrev, 1, sizeof(s_fcKeyPrev));
+        g_PcFreeCamCruise   = 0;
+        g_PcFreeCamSteady   = 0;
+        g_PsyX_WheelNotches = 0;
+        Pc_FreeCamHud_Preload();
         SDL_GetRelativeMouseState(NULL, NULL); /* drop travel accumulated before capture */
-        SH_DBG_ECHO("[FREECAM] on -- mouse look, W/A/S/D move, Space/C up/down, Shift fast, Ctrl slow");
+        /* Fog off by default. Outdoors the fog wall sits a few units past
+         * Harry, so a camera that flies anywhere useful is already behind it
+         * and the whole world renders as flat fog colour -- the grey void.
+         * Numpad . turns it back on when the fog itself is what you want to
+         * look at. */
+        g_DebugFogDisabled = 1;
+        SH_DBG_ECHO("[FREECAM] on -- controls panel bottom-left, H hides it");
     } else {
-        /* Only hand back a snapshot that still belongs to the room Harry is in
-         * (same test as Pc_FreeCam_Apply). Restoring another room's coordinates
-         * is what dropped him into a void. */
-        if (Pc_FreeCam_SnapshotValid())
-        {
-            g_SysWork.playerWork.player.position = g_DebugCamSavedHarryPos;
-            g_SysWork.playerWork.player.properties.player.groundHeight = g_DebugCamSavedHarryPosY;
-        }
         g_SysWork.playerWork.player.model.anim.flags |= AnimFlag_Visible;
         g_SysWork.playerWork.extra.model.anim.flags |= AnimFlag_Visible;
         SH_DBG_ECHO("[FREECAM] off");
     }
 }
 
+static int Pc_FreeCam_KeyEdge(const unsigned char* ks, int sc, int slot)
+{
+    int cur = ks[sc] != 0;
+    int hit = cur && !s_fcKeyPrev[slot];
+    s_fcKeyPrev[slot] = (unsigned char)cur;
+    return hit;
+}
+
 static void Pc_FreeCam_Input(void)
 {
+    extern int           g_PsyX_WheelNotches;
     const unsigned char* ks = g_sdlKeyboardState;
-    int   mdx = 0, mdy = 0;
+    int   mdx = 0, mdy = 0, moving = 0, i, notches;
     float ms  = g_PcConfig.mouseSensitivity;
-    s32   spd, vspd, sinY, cosY, fwd, dy;
+    float dt, dYaw, dPitch, speed, vspeed, k;
+    float yawR, pitchR, fwd[3], right[3], wish[3] = { 0.0f, 0.0f, 0.0f }, vert = 0.0f, target[3];
 
     if (!ks)
         return;
 
-    SDL_GetRelativeMouseState(&mdx, &mdy);
-    g_DebugCamAngleY = (g_DebugCamAngleY + (s32)(mdx * FC_MOUSE_YAW * ms)) & 0xFFF;
-    {
-        /* AngleX positive = looking down; mouse up (mdy < 0) looks up. */
-        s32 dp = (s32)(mdy * FC_MOUSE_PITCH * ms);
-        g_DebugCamAngleX += g_PcConfig.invertMouseY ? -dp : dp;
-        if (g_DebugCamAngleX >  FC_PITCH_MAX) g_DebugCamAngleX =  FC_PITCH_MAX;
-        if (g_DebugCamAngleX < -FC_PITCH_MAX) g_DebugCamAngleX = -FC_PITCH_MAX;
+    dt = (float)g_DeltaTime / 4096.0f;
+    if (dt < 0.0f) dt = 0.0f;
+    if (dt > 0.1f) dt = 0.1f;
+
+    if (Pc_FreeCam_KeyEdge(ks, SDL_SCANCODE_H, 0))
+        g_PcFreeCamHudHidden ^= 1;
+    if (Pc_FreeCam_KeyEdge(ks, SDL_SCANCODE_COMMA, 1)) {
+        g_PcFreeCamCruise ^= 1;
+        memcpy(s_fcCruiseVel, s_fcVel, sizeof(s_fcVel));
     }
+
+    /* Steady locks the travel direction where it was when Space went down, so
+     * a dolly stays on its line while the look pans. */
+    if (ks[SDL_SCANCODE_SPACE] && !g_PcFreeCamSteady) {
+        s_fcTrackYaw   = s_fcYaw;
+        s_fcTrackPitch = s_fcPitch;
+    }
+    g_PcFreeCamSteady = ks[SDL_SCANCODE_SPACE] != 0;
+
+    notches = g_PsyX_WheelNotches;
+    g_PsyX_WheelNotches = 0;
+    for (; notches > 0; notches--) g_PcFreeCamSpeedMul *= 1.25f;
+    for (; notches < 0; notches++) g_PcFreeCamSpeedMul /= 1.25f;
+    if (g_PcFreeCamSpeedMul < FC_SPEED_MIN) g_PcFreeCamSpeedMul = FC_SPEED_MIN;
+    if (g_PcFreeCamSpeedMul > FC_SPEED_MAX) g_PcFreeCamSpeedMul = FC_SPEED_MAX;
+    /* Snap near 1 so the panel can read x1.00 again after scrolling back. */
+    if (g_PcFreeCamSpeedMul > 0.99f && g_PcFreeCamSpeedMul < 1.01f) g_PcFreeCamSpeedMul = 1.0f;
+
+    SDL_GetRelativeMouseState(&mdx, &mdy);
+    {
+        /* The location marker leaves the pointer free for clicking; the look
+         * is on the right mouse button there. */
+        extern int Pc_LocMarker_WantsCursor(void);
+        if (Pc_LocMarker_WantsCursor())
+            mdx = mdy = 0;
+    }
+    dYaw   = (float)mdx * FC_MOUSE_YAW * ms;
+    /* AngleX positive = looking down; mouse up (mdy < 0) looks up. */
+    dPitch = (float)mdy * FC_MOUSE_PITCH * ms * (g_PcConfig.invertMouseY ? -1.0f : 1.0f);
 
     /* Controller look (right stick), parity with the alt-camera scheme in
      * Pc_TpsCamera_Apply: same deadzone, controller sensitivity, invert flag
@@ -1316,76 +1432,89 @@ static void Pc_FreeCam_Input(void)
         if (rx != 0 || ry != 0)
         {
             float cs = g_PcConfig.controllerSensitivity;
-            s32 dYaw   = TIMESTEP_SCALE_30_FPS(g_DeltaTime, (s32)(((rx * FC_STICK_YAW)   >> 7) * cs));
-            s32 dPitch = TIMESTEP_SCALE_30_FPS(g_DeltaTime, (s32)(((ry * FC_STICK_PITCH) >> 7) * cs));
-            g_DebugCamAngleY = (g_DebugCamAngleY + dYaw) & 0xFFF;
-            /* ry>0 = stick down = look down (AngleX positive), matching the
-             * mouse convention above; invert flag flips it. */
-            g_DebugCamAngleX += g_PcConfig.invertControllerY ? -dPitch : dPitch;
-            if (g_DebugCamAngleX >  FC_PITCH_MAX) g_DebugCamAngleX =  FC_PITCH_MAX;
-            if (g_DebugCamAngleX < -FC_PITCH_MAX) g_DebugCamAngleX = -FC_PITCH_MAX;
+            dYaw   += (float)TIMESTEP_SCALE_30_FPS(g_DeltaTime, (s32)(((rx * FC_STICK_YAW)   >> 7) * cs));
+            dPitch += (float)TIMESTEP_SCALE_30_FPS(g_DeltaTime, (s32)(((ry * FC_STICK_PITCH) >> 7) * cs)) *
+                      (g_PcConfig.invertControllerY ? -1.0f : 1.0f);
         }
     }
 
-    spd  = TIMESTEP_SCALE_60_FPS(g_DeltaTime, FC_MOVE_SPEED);
-    vspd = TIMESTEP_SCALE_60_FPS(g_DeltaTime, FC_VERT_SPEED);
-    if (ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT]) { spd *= 3; vspd *= 3; }
-    if (ks[SDL_SCANCODE_LCTRL]) { spd >>= 2; vspd >>= 2; }
+    if (g_PcFreeCamSteady && dt > 0.0f) {
+        k = 1.0f - expf(-dt / FC_EASE_LOOK);
+        s_fcLookVel[0] += (dYaw   * FC_STEADY_MUL / dt - s_fcLookVel[0]) * k;
+        s_fcLookVel[1] += (dPitch * FC_STEADY_MUL / dt - s_fcLookVel[1]) * k;
+        dYaw   = s_fcLookVel[0] * dt;
+        dPitch = s_fcLookVel[1] * dt;
+    } else {
+        s_fcLookVel[0] = (dt > 0.0f) ? dYaw / dt : 0.0f;
+        s_fcLookVel[1] = (dt > 0.0f) ? dPitch / dt : 0.0f;
+    }
+    s_fcYaw += dYaw;
+    while (s_fcYaw >= 4096.0f) s_fcYaw -= 4096.0f;
+    while (s_fcYaw < 0.0f)     s_fcYaw += 4096.0f;
+    s_fcPitch += dPitch;
+    if (s_fcPitch >  FC_PITCH_MAX) s_fcPitch =  FC_PITCH_MAX;
+    if (s_fcPitch < -FC_PITCH_MAX) s_fcPitch = -FC_PITCH_MAX;
+    g_DebugCamAngleY = (s32)s_fcYaw & 0xFFF;
+    g_DebugCamAngleX = (s32)s_fcPitch;
+
+    speed = (float)FC_MOVE_SPEED * 60.0f * g_PcFreeCamSpeedMul;
+    if (ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT]) speed *= 4.0f;
+    if (ks[SDL_SCANCODE_LCTRL]) speed *= 0.25f;
     /* R1 = fast (Shift), L1 = slow (Ctrl). */
-    if (g_Controller0 && (g_Controller0->heldBtnFlags & ControllerFlag_R1)) { spd *= 3; vspd *= 3; }
-    if (g_Controller0 && (g_Controller0->heldBtnFlags & ControllerFlag_L1)) { spd >>= 2; vspd >>= 2; }
+    if (g_Controller0 && (g_Controller0->heldBtnFlags & ControllerFlag_R1)) speed *= 4.0f;
+    if (g_Controller0 && (g_Controller0->heldBtnFlags & ControllerFlag_L1)) speed *= 0.25f;
+    if (g_PcFreeCamSteady) speed *= FC_STEADY_MUL;
+    vspeed = speed * ((float)FC_VERT_SPEED / (float)FC_MOVE_SPEED);
 
-    sinY = Math_Sin(g_DebugCamAngleY);
-    cosY = Math_Cos(g_DebugCamAngleY);
-    /* Fly along the view direction: forward carries the pitch too. */
-    fwd  = (s32)((s64)spd * Math_Cos(g_DebugCamAngleX) >> 12);
-    dy   = (s32)((s64)spd * Math_Sin(g_DebugCamAngleX) >> 12);
+    /* Fly along the view direction: forward carries the pitch too (+Y is down). */
+    yawR   = (g_PcFreeCamSteady ? s_fcTrackYaw   : s_fcYaw)   * (6.2831853f / 4096.0f);
+    pitchR = (g_PcFreeCamSteady ? s_fcTrackPitch : s_fcPitch) * (6.2831853f / 4096.0f);
+    fwd[0]   = sinf(yawR) * cosf(pitchR);
+    fwd[1]   = sinf(pitchR);
+    fwd[2]   = cosf(yawR) * cosf(pitchR);
+    right[0] = cosf(yawR);
+    right[1] = 0.0f;
+    right[2] = -sinf(yawR);
 
-    if (ks[SDL_SCANCODE_W]) {
-        g_DebugCamPos.vx += (s32)((s64)fwd * sinY >> 12);
-        g_DebugCamPos.vz += (s32)((s64)fwd * cosY >> 12);
-        g_DebugCamPos.vy += dy;
-    }
-    if (ks[SDL_SCANCODE_S]) {
-        g_DebugCamPos.vx -= (s32)((s64)fwd * sinY >> 12);
-        g_DebugCamPos.vz -= (s32)((s64)fwd * cosY >> 12);
-        g_DebugCamPos.vy -= dy;
-    }
-    if (ks[SDL_SCANCODE_A]) {
-        g_DebugCamPos.vx -= (s32)((s64)spd * cosY >> 12);
-        g_DebugCamPos.vz += (s32)((s64)spd * sinY >> 12);
-    }
-    if (ks[SDL_SCANCODE_D]) {
-        g_DebugCamPos.vx += (s32)((s64)spd * cosY >> 12);
-        g_DebugCamPos.vz -= (s32)((s64)spd * sinY >> 12);
-    }
-    if (ks[SDL_SCANCODE_SPACE]) g_DebugCamPos.vy -= vspd; /* PSX +Y is down */
-    if (ks[SDL_SCANCODE_C])     g_DebugCamPos.vy += vspd;
-
-    /* Controller move (left stick) + R2/L2 vertical. Left stick maps to the
-     * WASD plane: up = forward along the view (pitch carried, like W), right =
-     * strafe (like D); scaled by deflection so a light push creeps. */
-    if (g_Controller0)
     {
-        s32 lx = (s32)g_Controller0->analogController.leftX - 128;
-        s32 ly = (s32)g_Controller0->analogController.leftY - 128;
-        if (lx > -FC_STICK_DEADZONE && lx < FC_STICK_DEADZONE) lx = 0;
-        if (ly > -FC_STICK_DEADZONE && ly < FC_STICK_DEADZONE) ly = 0;
-        if (lx != 0 || ly != 0)
+        float f = (float)((ks[SDL_SCANCODE_W] != 0) - (ks[SDL_SCANCODE_S] != 0));
+        float r = (float)((ks[SDL_SCANCODE_D] != 0) - (ks[SDL_SCANCODE_A] != 0));
+        vert = (float)(((ks[SDL_SCANCODE_Q] || ks[SDL_SCANCODE_C]) != 0) - (ks[SDL_SCANCODE_E] != 0));
+
+        /* Controller move (left stick) + R2/L2 vertical, scaled by deflection
+         * so a light push creeps. Stick up (ly<0) = forward. */
+        if (g_Controller0)
         {
-            /* fwd/dy carry the pitch (set above from spd); scale by stick
-             * deflection over 128. Stick up (ly<0) = forward. */
-            s32 fwdAmt = (s32)((s64)fwd  * -ly / 128);
-            s32 vyAmt  = (s32)((s64)dy   * -ly / 128);
-            s32 strAmt = (s32)((s64)spd  *  lx / 128);
-            g_DebugCamPos.vx += (s32)((s64)fwdAmt * sinY >> 12) + (s32)((s64)strAmt * cosY >> 12);
-            g_DebugCamPos.vz += (s32)((s64)fwdAmt * cosY >> 12) - (s32)((s64)strAmt * sinY >> 12);
-            g_DebugCamPos.vy += vyAmt;
+            s32 lx = (s32)g_Controller0->analogController.leftX - 128;
+            s32 ly = (s32)g_Controller0->analogController.leftY - 128;
+            if (lx > -FC_STICK_DEADZONE && lx < FC_STICK_DEADZONE) lx = 0;
+            if (ly > -FC_STICK_DEADZONE && ly < FC_STICK_DEADZONE) ly = 0;
+            f += (float)-ly / 128.0f;
+            r += (float)lx / 128.0f;
+            if (g_Controller0->heldBtnFlags & ControllerFlag_R2) vert -= 1.0f;
+            if (g_Controller0->heldBtnFlags & ControllerFlag_L2) vert += 1.0f;
         }
-        /* R2 = up (Space), L2 = down (C). */
-        if (g_Controller0->heldBtnFlags & ControllerFlag_R2) g_DebugCamPos.vy -= vspd;
-        if (g_Controller0->heldBtnFlags & ControllerFlag_L2) g_DebugCamPos.vy += vspd;
+        for (i = 0; i < 3; i++)
+            wish[i] = fwd[i] * f + right[i] * r;
+        moving = (f != 0.0f || r != 0.0f || vert != 0.0f);
     }
+    for (i = 0; i < 3; i++)
+        target[i] = wish[i] * speed;
+    target[1] += vert * vspeed;
+
+    /* Cruise holds the last velocity; any move input re-aims it. */
+    if (g_PcFreeCamCruise) {
+        if (moving)
+            memcpy(s_fcCruiseVel, target, sizeof(target));
+        memcpy(target, s_fcCruiseVel, sizeof(target));
+    }
+
+    k = (dt > 0.0f) ? 1.0f - expf(-dt / (g_PcFreeCamSteady ? FC_EASE_STEADY : FC_EASE_MOVE)) : 0.0f;
+    for (i = 0; i < 3; i++)
+        s_fcVel[i] += (target[i] - s_fcVel[i]) * k;
+    g_DebugCamPos.vx += (s32)(s_fcVel[0] * dt);
+    g_DebugCamPos.vy += (s32)(s_fcVel[1] * dt);
+    g_DebugCamPos.vz += (s32)(s_fcVel[2] * dt);
 }
 
 static void Pc_FreeCam_Apply(void)
@@ -1393,29 +1522,6 @@ static void Pc_FreeCam_Apply(void)
     s32 sinY    = Math_Sin(g_DebugCamAngleY);
     s32 cosY    = Math_Cos(g_DebugCamAngleY);
     s32 forward = (s32)((s64)20480 * Math_Cos(g_DebugCamAngleX) >> 12);
-
-    /* Harry stays where he was when the camera came on: the world streams
-     * around his position and camera spots are marked relative to him.
-     *
-     * Only inside the room the snapshot came from, though. A room transition
-     * (or any scripted teleport) puts him somewhere new, and stamping the old
-     * room's coordinates back over that leaves him outside the new geometry --
-     * the "free cam teleports Harry to a void". Re-snapshot instead, so the pin
-     * follows the world rather than fighting it. */
-    if (g_GameWork.gameState == GameState_InGame)
-    {
-        if (Pc_FreeCam_SnapshotValid())
-        {
-            g_SysWork.playerWork.player.position = g_DebugCamSavedHarryPos;
-        }
-        else if (g_SavegamePtr)
-        {
-            g_DebugCamSavedHarryPos  = g_SysWork.playerWork.player.position;
-            g_DebugCamSavedHarryPosY = g_SysWork.playerWork.player.properties.player.groundHeight;
-            g_DebugCamSavedMapIdx    = g_SavegamePtr->mapIdx;
-            g_DebugCamSavedRoomIdx   = g_SavegamePtr->mapRoomIdx;
-        }
-    }
 
     g_DebugCamLookAt.vx = g_DebugCamPos.vx + (s32)((s64)forward * sinY >> 12);
     g_DebugCamLookAt.vy = g_DebugCamPos.vy + (s32)((s64)20480 * Math_Sin(g_DebugCamAngleX) >> 12);
@@ -1517,196 +1623,28 @@ void DebugCamera_Update(void)
 
     /* Fog toggle moved to main loop (runs after game sets fog params) */
 
-    /* Numpad 0: cycle to next map overlay (edge-triggered)
-     * DISABLED: runtime map switching crashes (map data not safely teardown-able).
-     * Use config.cfg map= setting instead. */
-#if 0
-    {
-        static int prevKey = 0;
-        int cur = g_sdlKeyboardState[SDL_SCANCODE_KP_0];
-        if (cur && !prevKey) {
-            int curId = (int)g_SavegamePtr->mapIdx;
-            int nextId = (curId + 1) % (MapOverlayId_MAPX_S00 + 1);
-            g_SavegamePtr->mapIdx = nextId;
-            MapRegistry_Load((e_MapOverlayId)nextId);
-            extern void GameBoot_MapLoad(s32 mapIdx);
-            GameBoot_MapLoad(nextId);
-            SH_DBG("[DEBUG] Switched to map %s (overlay %d)",
-                MapRegistry_GetName(nextId), nextId);
-        }
-        prevKey = cur;
-    }
-#endif
 
     /* Numpad 1: (unbound — collision toggle moved to top-row 0) */
 
-    /* Top-row 0: toggle wall collision (noclip) */
-    {
-        static int prevKey = 0;
-        int cur = g_sdlKeyboardState[SDL_SCANCODE_0];
-        if (cur && !prevKey) {
-            g_DebugNoWallCollision = !g_DebugNoWallCollision;
-            Sd_PlaySfx(g_DebugNoWallCollision ? Sfx_MenuConfirm : Sfx_MenuCancel, 0, 64);
-            SH_DBG_ECHO("[DEBUG] Key 0: Wall collision: %s", g_DebugNoWallCollision ? "OFF (noclip)" : "ON");
-        }
-        prevKey = cur;
-    }
     /* (Third-person camera toggle moved out of debug controls: it's now the
      * rebindable Change-Camera action / control_style config, handled every
      * frame by Pc_ControlStyleUpdate.) */
 
     /* Kill Harry moved to the `kill` console command (was number key 1). */
-    /* Number keys 4/5: cycle the `map` config value (4 = previous, 5 = next,
-     * wrapping). Prints the new map + description and saves it to config.cfg so
-     * a warm-reset (Esc) + New Game loads the chosen map. */
-    {
-        static int prevKey4 = 0, prevKey5 = 0;
-        int cur4 = g_sdlKeyboardState[SDL_SCANCODE_4];
-        int cur5 = g_sdlKeyboardState[SDL_SCANCODE_5];
-        int dir  = 0;
-        if (cur5 && !prevKey5)      dir = 1;
-        else if (cur4 && !prevKey4) dir = -1;
-        if (dir != 0) {
-            int count = MapRegistry_Count();
-            int id    = MapRegistry_FindByName(g_PcConfig.mapName);
-            const char* name;
-            if (id < 0) id = 0;
-            id = (id + dir + count) % count;
-            name = MapRegistry_GetName(id);
-            strncpy(g_PcConfig.mapName, name, sizeof(g_PcConfig.mapName) - 1);
-            g_PcConfig.mapName[sizeof(g_PcConfig.mapName) - 1] = '\0';
-            PcConfig_SaveMapName(name);
-            SH_DBG_ECHO("[DEBUG] Map config value changed to %s - %s",
-                        name, MapRegistry_GetDescription(id));
-        }
-        prevKey4 = cur4;
-        prevKey5 = cur5;
-    }
 
-    /* Number key 6: kill every active enemy near Harry (debug). Each enemy's own
-     * update applies damage.amount to its health (health = MAX(health - amount, 0))
-     * and then runs its normal death path, so forcing a huge damage.amount routes
-     * the kill through each enemy's real death/cleanup — works for every type, and
-     * the value clears all per-enemy damage thresholds (e.g. Creeper needs >=200).
-     * Replaces the old (non-working) Grey Child spawn. */
-    {
-        static int prevKey6 = 0;
-        int cur6 = g_sdlKeyboardState[SDL_SCANCODE_6];
-        if (cur6 && !prevKey6) {
-            s_SubCharacter* hr   = &g_SysWork.playerWork.player;
-            s32             killed = 0;
-            s32             i;
-            for (i = 0; i < NPC_COUNT_MAX; i++) {
-                s_SubCharacter* npc = &g_SysWork.npcs[i];
-                if (npc->model.charaId == Chara_None || npc->model.charaId == Chara_Harry ||
-                    npc->health <= Q12(0.0f)) {
-                    continue;
-                }
-                if (ABS(npc->position.vx - hr->position.vx) > Q12(50.0f) ||
-                    ABS(npc->position.vz - hr->position.vz) > Q12(50.0f)) {
-                    continue;
-                }
-                npc->damage.amount = Q12(99999.0f);
-                killed++;
-            }
-            SH_DBG_ECHO("[DEBUG] Key 6: killed %d nearby enemies", (int)killed);
-        }
-        prevKey6 = cur6;
-    }
 
-    /* Top-row 7: toggle god mode (same shared g_PcGodMode flag as the `god` console cmd) */
-    {
-        static int prevKey = 0;
-        int cur = g_sdlKeyboardState[SDL_SCANCODE_7];
-        if (cur && !prevKey) {
-            g_PcGodMode = !g_PcGodMode;
-            Sd_PlaySfx(g_PcGodMode ? Sfx_MenuConfirm : Sfx_MenuCancel, 0, 64);
-            SH_DBG_ECHO("[DEBUG] Key 7: Invincibility: %s", g_PcGodMode ? "ON" : "OFF");
-        }
-        prevKey = cur;
-    }
-    /* Top-row 8: give 15 handgun bullets */
-    {
-        static int prevKey = 0;
-        int cur = g_sdlKeyboardState[SDL_SCANCODE_8];
-        if (cur && !prevKey) {
-            Inventory_AddSpecialItem(0xC0, 15);
-            Sd_PlaySfx(Sfx_MenuConfirm, 0, 64);
-            SH_DBG_ECHO("[DEBUG] Key 8: Added 15 handgun bullets");
-        }
-        prevKey = cur;
-    }
-    /* Top-row 9: toggle no-target (enemies ignore Harry via CharaFlag_Unk4) */
-    {
-        static int prevKey = 0;
-        int cur = g_sdlKeyboardState[SDL_SCANCODE_9];
-        if (cur && !prevKey) {
-            g_DebugNoTarget = !g_DebugNoTarget;
-            Sd_PlaySfx(g_DebugNoTarget ? Sfx_MenuConfirm : Sfx_MenuCancel, 0, 64);
-            SH_DBG_ECHO("[DEBUG] Key 9: No-target: %s", g_DebugNoTarget ? "ON (enemies ignore Harry)" : "OFF");
-        }
-        prevKey = cur;
-    }
-    /* Top-row -: give Hunting Rifle (skip if owned) + a stack of rifle shells.
-     * Stands down while the K keyframe view is on — there - / = cycle the
-     * play-as character instead. */
-    {
-        static int prevKey = 0;
-        int cur = g_sdlKeyboardState[SDL_SCANCODE_MINUS];
-        if (cur && !prevKey && !g_DebugAnimKfView) {
-            bool hasRifle = false;
-            for (int i = 0; i < INV_ITEM_COUNT_MAX; i++) {
-                if (g_SavegamePtr->items[i].id_0 == InvItemId_HuntingRifle) {
-                    hasRifle = true;
-                    break;
-                }
-            }
-            if (!hasRifle) Inventory_AddSpecialItem(InvItemId_HuntingRifle, 1);
-            Inventory_AddSpecialItem(InvItemId_RifleShells, 30);
-            Sd_PlaySfx(Sfx_MenuConfirm, 0, 64);
-            SH_DBG_ECHO("[DEBUG] Key -: Added%s Rifle Shells x30", hasRifle ? "" : " Hunting Rifle +");
-        }
-        prevKey = cur;
-    }
-    /* Top-row =: give Shotgun (skip if owned) + a stack of shotgun shells.
-     * Stands down while the K keyframe view is on (see - above). */
-    {
-        static int prevKey = 0;
-        int cur = g_sdlKeyboardState[SDL_SCANCODE_EQUALS];
-        if (cur && !prevKey && !g_DebugAnimKfView) {
-            bool hasShotgun = false;
-            for (int i = 0; i < INV_ITEM_COUNT_MAX; i++) {
-                if (g_SavegamePtr->items[i].id_0 == InvItemId_Shotgun) {
-                    hasShotgun = true;
-                    break;
-                }
-            }
-            if (!hasShotgun) Inventory_AddSpecialItem(InvItemId_Shotgun, 1);
-            Inventory_AddSpecialItem(InvItemId_ShotgunShells, 30);
-            Sd_PlaySfx(Sfx_MenuConfirm, 0, 64);
-            SH_DBG_ECHO("[DEBUG] Key =: Added%s Shotgun Shells x30", hasShotgun ? "" : " Shotgun +");
-        }
-        prevKey = cur;
-    }
 
-    /* Keyframe inspector: K toggles freezing Harry's whole skeleton on one
-     * absolute keyframe; , / . step the keyframe down / up. Used to find the
+    /* Keyframe inspector scrub. The viewer itself is a Quick Options > Debug
+     * row now (the K key is gone); , / . step the keyframe down / up while it
+     * is on. Used to find the
      * exact authored pose index for the aim shim (e.g. the gun-forward frame).
      * The actual pose override + clamp to the anim header's keyframe count live
      * in Player_Update (player_control.c); here we just drive the index. */
     {
-        static int    prevK = 0, prevComma = 0, prevPeriod = 0;
+        static int    prevComma = 0, prevPeriod = 0;
         static Uint32 commaPress = 0, commaLast = 0, periodPress = 0, periodLast = 0;
-        int curK      = g_sdlKeyboardState[SDL_SCANCODE_K];
         int curComma  = g_sdlKeyboardState[SDL_SCANCODE_COMMA];
         int curPeriod = g_sdlKeyboardState[SDL_SCANCODE_PERIOD];
-        if (curK && !prevK) {
-            g_DebugAnimKfView = !g_DebugAnimKfView;
-            if (!g_DebugAnimKfView) g_DebugAnimPlaying = 0;
-            Sd_PlaySfx(g_DebugAnimKfView ? Sfx_MenuConfirm : Sfx_MenuCancel, 0, 64);
-            SH_DBG_ECHO("[DEBUG] K: Keyframe view: %s (KF %d)",
-                        g_DebugAnimKfView ? "ON" : "OFF", g_DebugAnimKf);
-        }
         if (g_DebugAnimKfView) {
             /* Hold , / . to scroll, accelerating up to 10/s the longer it's held.
              * Any manual scrub also stops loop playback. */
@@ -1725,23 +1663,22 @@ void DebugCamera_Update(void)
                 SH_DBG_ECHO("[DEBUG] KF %d", g_DebugAnimKf);
             }
         }
-        prevK      = curK;
         prevComma  = curComma;
         prevPeriod = curPeriod;
     }
 
-    /* - / = while the inspector is on: cycle the play-as character
-     * (Harry / Lisa / Cybil / Kaufmann / Dahlia). The swap is synchronous and
-     * sticks after K is turned off — that's how you pick who to play as. The
-     * rifle/shotgun give cheats on these keys stand down while K view is on. */
+    /* - / + while the inspector is on: cycle the play-as character. The swap
+     * sticks after the viewer is turned off, so this is the quick way to pick
+     * who to play as. */
     {
-        static int prevMinus = 0, prevEquals = 0;
-        int curMinus  = g_sdlKeyboardState[SDL_SCANCODE_MINUS];
-        int curEquals = g_sdlKeyboardState[SDL_SCANCODE_EQUALS];
-        if (g_DebugAnimKfView) {
+        extern int Pc_ConsoleIsOpen(void);
+        static int prevMinus = 0, prevPlus = 0;
+        int curMinus = g_sdlKeyboardState[SDL_SCANCODE_MINUS] || g_sdlKeyboardState[SDL_SCANCODE_KP_MINUS];
+        int curPlus  = g_sdlKeyboardState[SDL_SCANCODE_EQUALS] || g_sdlKeyboardState[SDL_SCANCODE_KP_PLUS];
+        if (g_DebugAnimKfView && !Pc_ConsoleIsOpen()) {
             int step = 0;
-            if (curMinus && !prevMinus)   step = -1;
-            if (curEquals && !prevEquals) step = 1;
+            if (curMinus && !prevMinus) step = -1;
+            if (curPlus && !prevPlus)   step = 1;
             if (step != 0) {
                 extern int         Pc_PlayAs_Cycle(int step);
                 extern const char* Pc_PlayAs_Label(int idx);
@@ -1750,9 +1687,10 @@ void DebugCamera_Update(void)
                 SH_DBG_ECHO("[PLAYAS] %s", Pc_PlayAs_Label(idx));
             }
         }
-        prevMinus  = curMinus;
-        prevEquals = curEquals;
+        prevMinus = curMinus;
+        prevPlus  = curPlus;
     }
+
 
     /* `/` while the inspector is on: cycle the equipped weapon's UPPER-BODY anims
      * (HARRY_BASE_ANIM_INFOS entries 56..75 = anim indices 28..37: aim / fire /
@@ -1872,7 +1810,8 @@ void DebugCamera_Update(void)
     {
         static int prevL = 0;
         int curL = g_sdlKeyboardState[SDL_SCANCODE_L];
-        if (curL && !prevL) {
+        extern int g_PcLocationMarker; /* the texture tool logs with L */
+        if (curL && !prevL && !g_PcLocationMarker) {
             if (g_PcFpsCam && !g_DebugCamEnabled) {
                 SH_DBG_ECHO("[FPSCAM] g_PcFpsOffset = { %d, %d, %d }  (baseline; paste to bake)",
                             (int)g_PcFpsOffset.vx, (int)g_PcFpsOffset.vy, (int)g_PcFpsOffset.vz);
@@ -1983,48 +1922,6 @@ void DebugCamera_Update(void)
      * are unnecessary here. Re-add when an in-progress later-map test
      * needs an item that isn't in the world yet. */
 
-    /* ==== First-person eye tuning (numpad) ====
-     * Active only in FPS mode (not debug-cam). The eye sits at Harry's root +
-     * g_PcFpsOffset, a LOCAL offset in his BODY frame. Every key below is a
-     * straight-line nudge along one body axis — no rotation, no orbit — so the
-     * eye moves exactly where you'd expect. Press KP_5 to print values to bake:
-     *   KP_8/KP_2  move eye forward / back    (offset vz, held)
-     *   KP_6/KP_4  move eye right / left       (offset vx, held)
-     *   KP_9/KP_7  move eye up / down          (offset vy, held, coarse)
-     *   KP_+/KP_-  move eye up / down          (offset vy, held, fine)
-     *   KP_5       log g_PcFpsOffset (paste to bake) */
-    if (g_PcFpsCam && !g_DebugCamEnabled &&
-        g_GameWork.gameState == GameState_InGame)
-    {
-        #define FPS_MOVE_STEP 64
-        #define FPS_VFINE     12   /* fine vertical step for KP_- / KP_+ */
-
-        if (g_sdlKeyboardState[SDL_SCANCODE_KP_8]) g_PcFpsOffset.vz += FPS_MOVE_STEP; /* forward */
-        if (g_sdlKeyboardState[SDL_SCANCODE_KP_2]) g_PcFpsOffset.vz -= FPS_MOVE_STEP; /* back */
-        if (g_sdlKeyboardState[SDL_SCANCODE_KP_6]) g_PcFpsOffset.vx += FPS_MOVE_STEP; /* right */
-        if (g_sdlKeyboardState[SDL_SCANCODE_KP_4]) g_PcFpsOffset.vx -= FPS_MOVE_STEP; /* left */
-        if (g_sdlKeyboardState[SDL_SCANCODE_KP_9]) g_PcFpsOffset.vy -= FPS_MOVE_STEP; /* up (PSX +Y is down) */
-        if (g_sdlKeyboardState[SDL_SCANCODE_KP_7]) g_PcFpsOffset.vy += FPS_MOVE_STEP; /* down */
-        if (g_sdlKeyboardState[SDL_SCANCODE_KP_PLUS])  g_PcFpsOffset.vy -= FPS_VFINE; /* fine up */
-        if (g_sdlKeyboardState[SDL_SCANCODE_KP_MINUS]) g_PcFpsOffset.vy += FPS_VFINE; /* fine down */
-
-        {
-            static int prev5 = 0;
-            int cur5 = g_sdlKeyboardState[SDL_SCANCODE_KP_5];
-            if (cur5 && !prev5) {
-                extern VECTOR3 g_PcFpsHeadRefDbg, g_PcFpsHeadLocalDbg;
-                SH_DBG_ECHO("[FPSCAM-TUNE] g_PcFpsOffset = { %d, %d, %d }",
-                            (int)g_PcFpsOffset.vx, (int)g_PcFpsOffset.vy, (int)g_PcFpsOffset.vz);
-                SH_DBG_ECHO("[FPSCAM-HEADREF] s_fpsHeadRef = { %d, %d, %d }  headLocal = { %d, %d, %d }",
-                            (int)g_PcFpsHeadRefDbg.vx, (int)g_PcFpsHeadRefDbg.vy, (int)g_PcFpsHeadRefDbg.vz,
-                            (int)g_PcFpsHeadLocalDbg.vx, (int)g_PcFpsHeadLocalDbg.vy, (int)g_PcFpsHeadLocalDbg.vz);
-            }
-            prev5 = cur5;
-        }
-
-        #undef FPS_MOVE_STEP
-        #undef FPS_VFINE
-    }
 
 
     /* If free-fly debug cam is off */
@@ -2130,6 +2027,11 @@ void GameState_Boot_Update(void) // 0x80032D1C
                 Map_EffectTexturesLoad(NO_VALUE);
                 Fs_QueueStartRead(FILE_ANIM_HB_BASE_ANM, FS_BUFFER_0);
                 GameFs_TitleGfxLoad();
+                /* The first attract demo's savegame/config file is read by the
+                 * logo screen too; without it the demo starts from a zeroed
+                 * file and ends on its first frame. */
+                Demo_SequenceAdvance(0);
+                Demo_DemoDataRead();
             }
 #endif
             ScreenFade_Start(true, false, false);
@@ -2341,6 +2243,8 @@ void MainLoop(void) // 0x80032EE0
         g_TickCount++;
 
 #ifdef SH_PC_PORT
+        s_sfTop = (unsigned int)SDL_GetTicks();
+
         /* PsyCross requires explicit input polling — on PSX this happens
          * via hardware interrupt during VBlank. */
         PsyX_UpdateInput();
@@ -2433,49 +2337,19 @@ void MainLoop(void) // 0x80032EE0
         }
 
         {
-            extern int  g_PcQuickOptionsActive;
-            extern void Pc_QuickOptions_Update(int, int, int, int, int, int, int, int);
-            extern void Pc_QuickOptions_Close(void);
-            /* A demo counts as "not the player's game" here for the same
-             * reason the toggle refuses to open during one: the recorded input
-             * it replays drives the panel's rows. */
-            if (g_PcQuickOptionsActive &&
-                (g_GameWork.gameState != GameState_InGame ||
-                 (g_SysWork.sysFlags & SysFlag_DemoActive)))
-                Pc_QuickOptions_Close();
-            if (g_PcQuickOptionsActive) {
-                const s_ControllerConfig* cc = &g_GameWorkPtr->config.controllerConfig;
-                Pc_QuickOptions_Update(
-                    (g_Controller0->heldBtnFlags    & (ControllerFlag_LStickUp    | ControllerFlag_DpadUp))    != 0,
-                    (g_Controller0->heldBtnFlags    & (ControllerFlag_LStickDown  | ControllerFlag_DpadDown))  != 0,
-                    (g_Controller0->heldBtnFlags    & (ControllerFlag_LStickLeft  | ControllerFlag_DpadLeft))  != 0,
-                    (g_Controller0->heldBtnFlags    & (ControllerFlag_LStickRight | ControllerFlag_DpadRight)) != 0,
-                    (g_Controller0->clickedBtnFlags & (cc->enter | cc->action))  != 0,
-                    (g_Controller0->clickedBtnFlags & (cc->cancel | cc->option)) != 0,
-                    (g_Controller0->clickedBtnFlags & ControllerFlag_R1) != 0,
-                    (g_Controller0->clickedBtnFlags & ControllerFlag_L1) != 0);
-                s_pcQoHeldStash      = g_Controller0->heldBtnFlags;
-                s_pcQoHeldStashValid = 1;
-                g_Controller0->heldBtnFlags      = 0;
-                g_Controller0->clickedBtnFlags   = 0;
-                g_Controller0->releasedBtnFlags  = 0;
-                g_Controller0->pulsedBtnFlags    = 0;
-                g_Controller0->pulsedGuiBtnFlags = 0;
+            extern int Pc_EscapeOwnedByOverlay(void);
+            if (Pc_EscapeOwnedByOverlay()) {
+                g_Controller0->heldBtnFlags      &= ~ControllerFlag_Start;
+                g_Controller0->clickedBtnFlags   &= ~ControllerFlag_Start;
+                g_Controller0->releasedBtnFlags  &= ~ControllerFlag_Start;
+                g_Controller0->pulsedBtnFlags    &= ~ControllerFlag_Start;
+                g_Controller0->pulsedGuiBtnFlags &= ~ControllerFlag_Start;
             }
         }
-        /* Free camera: Harry is frozen in place and W/A/S/D fly the camera
-         * (the alt-cam scheme walks with the same keys), so none of his pad
-         * input may reach the game. */
-        {
-            extern int g_PcQuickOptionsActive;
-            if (g_DebugCamEnabled && !g_PcQuickOptionsActive) {
-                g_Controller0->heldBtnFlags      = 0;
-                g_Controller0->clickedBtnFlags   = 0;
-                g_Controller0->releasedBtnFlags  = 0;
-                g_Controller0->pulsedBtnFlags    = 0;
-                g_Controller0->pulsedGuiBtnFlags = 0;
-            }
-        }
+        /* Ahead of the quick menu, which reads this frame's pad edges: the Enter
+         * that submitted a console command reached it there as a Start click,
+         * and after `charmenu` that click opened the models of the row under the
+         * cursor in Character Select (Harry's). */
         {
             extern int g_PcConsoleInputActive;
             extern int g_PcConsoleSwallowInput;
@@ -2506,6 +2380,121 @@ void MainLoop(void) // 0x80032EE0
             }
         }
 
+        {
+            extern int  g_PcQuickOptionsActive;
+            extern void Pc_QuickOptions_Update(int, int, int, int, int, int, int, int);
+            extern void Pc_QuickOptions_Close(void);
+            /* A demo counts as "not the player's game" here for the same
+             * reason the toggle refuses to open during one: the recorded input
+             * it replays drives the panel's rows. */
+            if (g_PcQuickOptionsActive &&
+                (g_GameWork.gameState != GameState_InGame ||
+                 (g_SysWork.sysFlags & SysFlag_DemoActive)))
+                Pc_QuickOptions_Close();
+            if (g_PcQuickOptionsActive) {
+                const s_ControllerConfig* cc = &g_GameWorkPtr->config.controllerConfig;
+                /* The panel reads the mouse itself, so a mouse button that is
+                 * ALSO bound to a PSX button (key_cross = Mouse1 is common)
+                 * reached it twice: one left click activated the row under the
+                 * pointer and then, as Cross, "confirm" on the selected row --
+                 * after a Next page click that was a row on the NEW page, and
+                 * everywhere else a double activation. Pad bits the mouse is
+                 * producing right now are dropped here; keyboard and controller
+                 * presses of the same buttons still count. */
+                extern unsigned int Pc_MouseCursor_BoundPadBits(void);
+                const u32 pcMouseBits = Pc_MouseCursor_BoundPadBits();
+                const u32 pcQoHeld    = g_Controller0->heldBtnFlags    & ~pcMouseBits;
+                const u32 pcQoClicked = g_Controller0->clickedBtnFlags & ~pcMouseBits;
+                Pc_QuickOptions_Update(
+                    (pcQoHeld    & (ControllerFlag_LStickUp    | ControllerFlag_DpadUp))    != 0,
+                    (pcQoHeld    & (ControllerFlag_LStickDown  | ControllerFlag_DpadDown))  != 0,
+                    (pcQoHeld    & (ControllerFlag_LStickLeft  | ControllerFlag_DpadLeft))  != 0,
+                    (pcQoHeld    & (ControllerFlag_LStickRight | ControllerFlag_DpadRight)) != 0,
+                    (pcQoClicked & (cc->enter | cc->action))  != 0,
+                    (pcQoClicked & (cc->cancel | cc->option)) != 0,
+                    (pcQoClicked & ControllerFlag_R1) != 0,
+                    (pcQoClicked & ControllerFlag_L1) != 0);
+                s_pcQoHeldStash      = g_Controller0->heldBtnFlags;
+                s_pcQoHeldStashValid = 1;
+                g_Controller0->heldBtnFlags      = 0;
+                g_Controller0->clickedBtnFlags   = 0;
+                g_Controller0->releasedBtnFlags  = 0;
+                g_Controller0->pulsedBtnFlags    = 0;
+                g_Controller0->pulsedGuiBtnFlags = 0;
+            }
+        }
+        {
+            /* Essential QoL Mods (pc_qol_mods.c), opened from PC Options. While
+             * it is up it owns the pad, like the quick options above. */
+            extern int Pc_QolMods_Frame(int, int, int, int, int, int, int);
+            extern unsigned int Pc_MouseCursor_BoundPadBits(void);
+            const s_ControllerConfig* cc = &g_GameWorkPtr->config.controllerConfig;
+            const u32 pcQmClicked = g_Controller0->clickedBtnFlags & ~Pc_MouseCursor_BoundPadBits();
+            if (Pc_QolMods_Frame(
+                    g_GameWork.gameState == GameState_MainMenu && !(g_SysWork.sysFlags & SysFlag_DemoActive),
+                    (pcQmClicked & (ControllerFlag_LStickUp    | ControllerFlag_DpadUp))    != 0,
+                    (pcQmClicked & (ControllerFlag_LStickDown  | ControllerFlag_DpadDown))  != 0,
+                    (pcQmClicked & (ControllerFlag_LStickLeft  | ControllerFlag_DpadLeft))  != 0,
+                    (pcQmClicked & (ControllerFlag_LStickRight | ControllerFlag_DpadRight)) != 0,
+                    (pcQmClicked & (cc->enter | cc->action)) != 0,
+                    (pcQmClicked & cc->cancel) != 0)) {
+                /* The next pad update derives its press edges from heldBtnFlags,
+                 * so zeroing it alone made a held key a fresh press every frame.
+                 * Same stash as the quick menu. */
+                s_pcQoHeldStash      = g_Controller0->heldBtnFlags;
+                s_pcQoHeldStashValid = 1;
+                g_Controller0->heldBtnFlags      = 0;
+                g_Controller0->clickedBtnFlags   = 0;
+                g_Controller0->releasedBtnFlags  = 0;
+                g_Controller0->pulsedBtnFlags    = 0;
+                g_Controller0->pulsedGuiBtnFlags = 0;
+            }
+        }
+        /* Free camera: Harry is frozen in place and W/A/S/D fly the camera
+         * (the alt-cam scheme walks with the same keys), so none of his pad
+         * input may reach the game. */
+        /* A save load or map load ends the free camera. DebugCamera_Update only
+         * runs in the world update, so its own off-path never sees these
+         * states, and the camera (with Harry riding it) survived the reload. */
+        if (g_DebugCamEnabled &&
+            (g_GameWork.gameState == GameState_MainMenu || g_GameWork.gameState == GameState_LoadSavegameScreen ||
+             g_GameWork.gameState == GameState_MainLoadScreen || g_GameWork.gameState == GameState_AutoLoadSavegame ||
+             g_GameWork.gameState == GameState_LoadMapScreen))
+            Pc_FreeCam_Set(0);
+        {
+            extern int g_PcQuickOptionsActive;
+            if (g_DebugCamEnabled && !g_PcQuickOptionsActive) {
+                g_Controller0->heldBtnFlags      = 0;
+                g_Controller0->clickedBtnFlags   = 0;
+                g_Controller0->releasedBtnFlags  = 0;
+                g_Controller0->pulsedBtnFlags    = 0;
+                g_Controller0->pulsedGuiBtnFlags = 0;
+            }
+        }
+
+        {
+            extern int g_PcPauseSwallowInput;
+            if (g_PcPauseSwallowInput) {
+                const s_ControllerConfig* cc = &g_GameWorkPtr->config.controllerConfig;
+                const u32 resumeBits = cc->enter | cc->action | cc->cancel | cc->pause | ControllerFlag_Start;
+                int mouseDown = (SDL_GetMouseState(NULL, NULL) &
+                                 (SDL_BUTTON(SDL_BUTTON_LEFT) | SDL_BUTTON(SDL_BUTTON_RIGHT))) != 0;
+                extern unsigned int Pc_MouseCursor_BoundPadBits(void);
+                /* At least two frames: the emulated pad still carries the
+                 * click the frame after the SDL button is up. */
+                if (g_PcPauseSwallowInput++ > 2 && !mouseDown &&
+                    !(g_Controller0->heldBtnFlags & (resumeBits | Pc_MouseCursor_BoundPadBits()))) {
+                    g_PcPauseSwallowInput = 0;
+                } else {
+                    g_Controller0->heldBtnFlags      = 0;
+                    g_Controller0->clickedBtnFlags   = 0;
+                    g_Controller0->releasedBtnFlags  = 0;
+                    g_Controller0->pulsedBtnFlags    = 0;
+                    g_Controller0->pulsedGuiBtnFlags = 0;
+                }
+            }
+        }
+
         /* Quick Save (F6) / Quick Load (F8) — always on, not debug-gated. */
         {
             extern void Pc_QuickSaveLoadUpdate(void);
@@ -2532,14 +2521,26 @@ void MainLoop(void) // 0x80032EE0
             Pc_RearLookUpdate();
         }
 
+        /* Hero light: re-derived each frame, as it drops out while the
+         * flashlight is lit unless hero_light_flashlight keeps it. */
+        {
+            extern void Pc_PpLit_Apply(void);
+            Pc_PpLit_Apply();
+        }
+
         /* "Disable D-pad for movement" applies ONLY during gameplay, so the D-pad
-         * still navigates menus / inventory / the map. Re-evaluated every frame. */
+         * still navigates menus / inventory / the map. Re-evaluated every frame.
+         * The quick options overlay (and the controls panel it opens) sits on
+         * top of gameplay without leaving SysState_Gameplay, so it is excluded
+         * by name. */
         {
             extern int g_cfg_disableDpadMovement;
+            extern int g_PcQuickOptionsActive;
             g_cfg_disableDpadMovement =
                 (g_PcConfig.disableDpadMovement &&
                  g_GameWork.gameState == GameState_InGame &&
-                 g_SysWork.sysState   == SysState_Gameplay) ? 1 : 0;
+                 g_SysWork.sysState   == SysState_Gameplay &&
+                 !g_PcQuickOptionsActive) ? 1 : 0;
         }
 
         /* Mouse cursor: drive free-cursor puzzles + the main menu from the mouse.
@@ -2554,7 +2555,9 @@ void MainLoop(void) // 0x80032EE0
          * FMV_Play and fades back in afterwards. */
         {
             extern void Pc_ConsoleFmvUpdate(void);
+            extern void Pc_ConsoleGpuBenchUpdate(void);
             Pc_ConsoleFmvUpdate();
+            Pc_ConsoleGpuBenchUpdate();
         }
 
 #endif
@@ -2616,7 +2619,14 @@ void MainLoop(void) // 0x80032EE0
 #endif
 
         // Call update function for current GameState.
+#ifdef SH_PC_PORT
+        s_sfUpdStart = (unsigned int)SDL_GetTicks();
+#endif
         g_GameStateUpdateFuncs[g_GameWork.gameState]();
+#ifdef SH_PC_PORT
+        s_sfUpdEnd           = (unsigned int)SDL_GetTicks();
+        g_PcFramePacketBytes = (int)(GsOUT_PACKET_P - s_PcPacketBufs[g_ActiveBufferIdx]);
+#endif
 #ifdef SH_PC_PORT
         if (g_GameWork.gameState == GameState_InGame) {
             /* Packet-arena overrun check.
@@ -2684,26 +2694,26 @@ void MainLoop(void) // 0x80032EE0
 #endif
 
 #ifdef SH_PC_PORT
-        /* Flashlight shadow master gate: the light-POV depth pre-pass is a
-         * live-gameplay-only effect. Running it on menu / room-load-fade /
-         * transition frames corrupts unrelated rendering (white flash between
-         * rooms, on inventory/map open-close, and on first load; Harry's face
-         * dropping out on the options screen). Arm it only in settled gameplay:
-         * the in-game state, the plain gameplay sub-state (not paused/menu/map),
-         * and no screen fade in progress. Recomputed every frame here, before the
-         * OT is drawn; reset paths (menus, fades) simply leave it 0. */
+        /* Flashlight shadow master gate: the light-POV depth pre-pass runs on
+         * every frame the world was submitted this tick, and only those. The
+         * old sysState/fade test dropped shadows on live-rendered frames that
+         * are not plain gameplay (examine, the item-pickup tick, door fades,
+         * menu transition ticks), and the whole scene popped brighter there.
+         * The white flash that test was written against was the pass leaving
+         * blending off for the subtractive fade tile; PsyCross re-arms blend
+         * state after the pass now, and a batch without casters no longer runs
+         * the pass at all, so the positive "world drawn" signal is enough. */
         {
             extern int g_PsyX_ShadowsAllowed;
-            /* GamePaused counts as settled too: the pause screen keeps
-             * rendering the live world behind its menu, so dropping the depth
-             * pre-pass there just made every flashlight shadow pop out of the
-             * scene the moment the player paused. It is a stable state with no
-             * fade -- none of the transition/menu hazards this gate exists for
-             * (room loads, map/inventory opens, the options screen) apply. */
-            g_PsyX_ShadowsAllowed = (g_GameWork.gameState == GameState_InGame &&
-                                     (g_SysWork.sysState == SysState_Gameplay ||
-                                      g_SysWork.sysState == SysState_GamePaused) &&
-                                     ScreenFade_IsNone()) ? 1 : 0;
+            g_PsyX_ShadowsAllowed = g_PcWorldDrawnThisFrame;
+        }
+        {
+            extern void Pc_Rt_FrameUpdate(void);
+            extern void Pc_LocMarker_Frame(void);
+            extern void Pc_VolFog_FrameUpdate(void);
+            Pc_Rt_FrameUpdate();
+            Pc_LocMarker_Frame();
+            Pc_VolFog_FrameUpdate();
         }
 
         /* Release the freeze-frame the instant the world item-pickup ends
@@ -2734,6 +2744,53 @@ void MainLoop(void) // 0x80032EE0
                 g_PsxPresentLastFrame    = 0;
                 g_PcFreezeReleasePending = 0;
             }
+
+            /* Nothing on the title side can legitimately hold the freeze: every
+             * holder (pause, the map-screen messages, the world item pickup)
+             * runs under InGame or MapEvent and re-arms it per tick. Leaving one
+             * of those states by a route that is not its own exit -- a warm reset
+             * out of pause or "I don't have a map", backing out of the load
+             * screen to the menu, an ending handing off to the title -- left the
+             * latch set with no holder to release it, and PsyX_BeginScene went on
+             * re-presenting the captured gameplay frame under the whole title
+             * screen. */
+            if (g_PsxPresentLastFrame && g_GameWork.gameState <= GameState_MainLoadScreen)
+            {
+                g_PsxPresentLastFrame    = 0;
+                g_PcFreezeReleasePending = 0;
+            }
+
+            /* Pause -> OPTION holds the frozen frame through SysState_OptionsMenu's
+             * fade; once the options, save or load screen takes over, the held
+             * capture must not be presented under it. */
+            if (Pc_PauseMenu_ReturnPending() && g_GameWork.gameState != GameState_InGame)
+            {
+                g_PsxPresentLastFrame = 0;
+            }
+
+            /* Back from a screen the pause menu opened. Every one of them returns
+             * through Game_StateSetNext, which leaves sysState at Gameplay. Taken
+             * here, on the screen's last tick, so neither the next tick's hooks
+             * above (quick save, mouse-look grab, extra actions) nor InGame's
+             * Gameplay branch ever see Gameplay. Not on the way out: Pause ->
+             * OPTION fades in SysState_OptionsMenu, and SAVE/LOAD leave InGame
+             * on the same tick. */
+            if (g_GameWork.gameState == GameState_InGame &&
+                g_SysWork.sysState == SysState_Gameplay &&
+                Pc_PauseMenu_TakeReturn())
+            {
+                SysWork_StateSetNext(SysState_GamePaused);
+            }
+
+            /* A load that went through, or the way back to the title: nothing is
+             * coming back to the pause menu. Not the load screen itself (it sits
+             * below MainLoadScreen), whose cancel still returns there. */
+            if (g_GameWork.gameState == GameState_MainLoadScreen ||
+                g_GameWork.gameState == GameState_MainMenu)
+            {
+                Pc_PauseMenu_Reset();
+            }
+            Pc_PauseMenu_AwayUpdate();
         }
 #endif
 
@@ -2776,6 +2833,12 @@ void MainLoop(void) // 0x80032EE0
              * frame's world state is settled; self-gated to live gameplay and
              * to being signed in. */
             { extern void Pc_Ra_Update(void); Pc_Ra_Update(); }
+            {
+                extern int  Pc_CharaSelect_IsOpen(void);
+                extern void Pc_CharaSelect_Draw(void);
+                if (Pc_CharaSelect_IsOpen() && g_GameWork.gameState == GameState_InGame)
+                    Pc_CharaSelect_Draw();
+            }
 
             /* Gameplay plugins: per-frame hooks after the frame's game state is
              * settled. Both are no-op loops over zero plugins unless the user
@@ -2799,7 +2862,20 @@ void MainLoop(void) // 0x80032EE0
          * g_Sd_AudioStreamingStates are static there. */
         Sd_TaskPoolDrain();
         XaPlayer_Update();
+        {
+            extern void Pc_Audio_UpdateTrackedVoices(void);
+            Pc_Audio_UpdateTrackedVoices();
+        }
         Pc_MsgVoice_Update();
+        Pc_DarkHarry_Update(); /* easter egg, pc_dark_harry.c */
+        Pc_FogFloorFrameEnd();
+        if (g_PcConfig.fpsDisplay)
+        {
+            /* The counter's font is read here, never from the draw hook
+             * (pc_ra_toast.c explains why); a no-op after the first call. */
+            extern void Pc_FreeCamHud_Preload(void);
+            Pc_FreeCamHud_Preload();
+        }
 #endif
 
 #ifdef SH_PC_PORT
@@ -2816,12 +2892,14 @@ void MainLoop(void) // 0x80032EE0
          * and DMS chunk loads. Tick the queue every frame on PC. */
         ML_TRACE("Fs_QueueUpdate");
         Fs_QueueUpdate();
+        s_sfFsqEnd = (unsigned int)SDL_GetTicks();
 #else
         if (!Sd_AudioStreamingCheck())
         {
             ML_TRACE("Fs_QueueUpdate");
             Fs_QueueUpdate();
         }
+        s_sfFsqEnd = (unsigned int)SDL_GetTicks();
 #endif
 
         ML_TRACE("func_80089128");
@@ -2862,6 +2940,10 @@ void MainLoop(void) // 0x80032EE0
             vCount     = g_Demo_VideoPresentInterval * H_BLANKS_PER_TICK;
             vCountCopy = g_UncappedVBlanks * H_BLANKS_PER_TICK;
             g_VBlanks  = g_Demo_VideoPresentInterval;
+#ifdef SH_PC_PORT
+            /* Frame generation spreads its frames over the demo's own step. */
+            s_PcFrameTickHz = (interval > 0) ? (60 / interval) : 60;
+#endif
         }
         else
         {
@@ -2877,6 +2959,35 @@ void MainLoop(void) // 0x80032EE0
                 ML_TRACE("VSync-Wait");
                 VSync(SyncMode_Wait);
                 ML_TRACE("VSync-Wait-done");
+#ifdef SH_PC_PORT
+                s_PcFrameTickHz = 60;
+                /* Backstop that makes the wait above a real one-per-frame gate.
+                 * In-game cutscenes run here (SysState_EventCallback), and this
+                 * single wait is the whole reason they cannot exceed 60. But
+                 * PsyX_WaitForTimestep keeps ONE static of "when did I last
+                 * wait", shared with every other VSync caller in the frame, so
+                 * a wait somewhere else can satisfy it and this one returns
+                 * immediately — the scene then runs at whatever the machine
+                 * does. Wait on the loop's own count instead, which nothing
+                 * else can consume. No-op whenever the wait above did its job.
+                 *
+                 * Fast-forward is exempt: holding it through a scene is the
+                 * point of the key, and it drives the counter itself. */
+                {
+                    extern int g_PcFastForward;
+
+                    if (!g_PcFastForward)
+                    {
+                        const s32    target   = g_PrevVBlanks + 1;
+                        const Uint32 deadline = SDL_GetTicks() + 50; /* never hang on a stalled counter */
+
+                        while (VSync(SyncMode_Count) < target && SDL_GetTicks() < deadline)
+                        {
+                            VSync(SyncMode_Wait);
+                        }
+                    }
+                }
+#endif
             }
             else
             {
@@ -2903,12 +3014,16 @@ void MainLoop(void) // 0x80032EE0
                     static Uint64 s_lastFrameTime = 0;
                     int effectiveMin = g_IntervalVBlanks;
                     int screenUnlocked = Pc_ScreenFpsUnlocked();
+                    s_PcFrameTickHz = (g_IntervalVBlanks > 0) ? (60 / g_IntervalVBlanks) : 0;
                     if (g_GameWork.gameState == GameState_InGame || screenUnlocked)
                     {
                         int effectiveFps;
 
                         /* vsync + explicit refresh rate: let the display pacing be the cap */
-                        if (g_PcConfig.vsync != 0 && g_PcConfig.refreshRate > 0)
+                        /* ...unless frames are being interpolated: then the
+                         * display rate is reached by the added frames and the
+                         * game keeps its own cap. */
+                        if (g_PcConfig.vsync != 0 && g_PcConfig.refreshRate > 0 && !g_PsyX_FrameInterp)
                             effectiveFps = g_PcConfig.refreshRate;
                         else if (g_DebugUnlockFps || g_PcConfig.fpsCap == 0)
                             effectiveFps = 0; /* uncapped */
@@ -2943,9 +3058,17 @@ void MainLoop(void) // 0x80032EE0
                          * a skipped scene, a load, a death or a scene that ends
                          * early restores the user's cap on the very next frame
                          * with nothing to unwind. */
-                        if (Pc_ScriptOwnsShot() &&
+                        /* Pc_ScriptOwnsScene, not Pc_ScriptOwnsShot: the Shot
+                         * form drops the post-load fade of a room transition on
+                         * purpose, because that is about how a FRAME LOOKS. For
+                         * pacing the question is only "is an authored scene
+                         * running", and those fade frames were the one part of a
+                         * scripted shot still free to run at 240. */
+                        if (Pc_ScriptOwnsScene() &&
                             (effectiveFps <= 0 || effectiveFps > 60))
                             effectiveFps = 60;
+
+                        s_PcFrameTickHz = (effectiveFps > 0) ? effectiveFps : 0;
 
                         if (effectiveFps <= 0)
                         {
@@ -3035,6 +3158,11 @@ void MainLoop(void) // 0x80032EE0
             {
                 static Uint32 s_perfLastMs = 0, s_perfAccumMs = 0, s_perfWorstMs = 0;
                 static u32    s_perfFrames = 0, s_perfVbAccum = 0;
+                static int    s_perfEarly = 0;
+                /* The same phases as [SLOWFRAME], summed over the window, so an
+                 * area that is slow throughout says whether the game (update)
+                 * or the GPU (present, sync) is holding it back. */
+                static u32    s_perfPhase[6], s_perfPhaseFrames;
                 Uint32        perfNowMs = SDL_GetTicks();
                 if (s_perfLastMs != 0)
                 {
@@ -3042,8 +3170,64 @@ void MainLoop(void) // 0x80032EE0
                     s_perfAccumMs += dt;
                     if (dt > s_perfWorstMs)
                         s_perfWorstMs = dt;
+
+                    /* Where a stalled frame actually went. The phases tile the
+                     * whole interval between two samples of this point, in loop
+                     * order: the previous iteration's buffer swap, the rest of
+                     * that iteration, this one's input/top-of-frame work, the
+                     * game-state update (world submission included), the file
+                     * queue pump, and the DrawSync + vsync pacing that ends the
+                     * frame. Whichever one carries the milliseconds names the
+                     * culprit. Capped, and silent on a healthy frame. */
+                    {
+                        static int s_slowLogged = 0;
+
+                        if (dt >= 150 && s_sfSwapEnd != 0 && s_slowLogged < 200)
+                        {
+                            s_slowLogged++;
+                            SH_DBG("[SLOWFRAME] total=%ums present=%u tail=%u top=%u update=%u fsq=%u sync=%u | gameState=%d sysState=%d",
+                                   (unsigned)dt,
+                                   (unsigned)(s_sfSwapEnd  - (unsigned int)s_perfLastMs),
+                                   (unsigned)(s_sfTop      - s_sfSwapEnd),
+                                   (unsigned)(s_sfUpdStart - s_sfTop),
+                                   (unsigned)(s_sfUpdEnd   - s_sfUpdStart),
+                                   (unsigned)(s_sfFsqEnd   - s_sfUpdEnd),
+                                   (unsigned)((unsigned int)perfNowMs - s_sfFsqEnd),
+                                   (int)g_GameWork.gameState, (int)g_SysWork.sysState);
+                        }
+                    }
+                    if (s_sfSwapEnd != 0 && s_sfSwapEnd >= (unsigned int)s_perfLastMs && s_sfTop >= s_sfSwapEnd &&
+                        s_sfUpdStart >= s_sfTop && s_sfUpdEnd >= s_sfUpdStart && s_sfFsqEnd >= s_sfUpdEnd &&
+                        (unsigned int)perfNowMs >= s_sfFsqEnd)
+                    {
+                        s_perfPhase[0] += s_sfSwapEnd - (unsigned int)s_perfLastMs;
+                        s_perfPhase[1] += s_sfTop - s_sfSwapEnd;
+                        s_perfPhase[2] += s_sfUpdStart - s_sfTop;
+                        s_perfPhase[3] += s_sfUpdEnd - s_sfUpdStart;
+                        s_perfPhase[4] += s_sfFsqEnd - s_sfUpdEnd;
+                        s_perfPhase[5] += (unsigned int)perfNowMs - s_sfFsqEnd;
+                        s_perfPhaseFrames++;
+                    }
                     s_perfVbAccum += (u32)g_UncappedVBlanks;
-                    if (++s_perfFrames >= 256)
+                    /* A 30-second window, not 256 frames: at 240 fps the frame count
+                     * logged every second and was the third-largest source in the log. */
+                    s_perfFrames++;
+                    /* A stretch of slow frames reports without waiting out the
+                     * window: once as it starts, so the frames before it do not
+                     * dilute it, then every few seconds while it lasts. Sessions
+                     * that hit one tend to end before 30 seconds of it pass. */
+                    {
+                        static int s_slowStreak = 0, s_slowReports = 0;
+
+                        s_slowStreak = (dt >= 50) ? s_slowStreak + 1 : 0;
+                        s_perfEarly  = 0;
+                        if (s_slowReports < 16 && (s_slowStreak == 20 || (s_slowStreak > 20 && s_perfAccumMs >= 4000)))
+                        {
+                            s_slowReports++;
+                            s_perfEarly = 1;
+                        }
+                    }
+                    if (s_perfAccumMs >= 30000 || s_perfEarly)
                     {
                         SH_DBG("[PERF] avg=%.1fms (%.1f fps) worst=%lums vblanks/frame=%.2f over %lu frames",
                                (double)s_perfAccumMs / s_perfFrames,
@@ -3051,6 +3235,134 @@ void MainLoop(void) // 0x80032EE0
                                (unsigned long)s_perfWorstMs,
                                (double)s_perfVbAccum / s_perfFrames,
                                (unsigned long)s_perfFrames);
+                        if (s_perfPhaseFrames > 0)
+                        {
+                            extern double g_PsyX_GpuMsSum;
+                            extern int    g_PsyX_GpuMsCount;
+                            double n = (double)s_perfPhaseFrames;
+                            /* gpu: GPU time from one swap to the next (desktop GL only, -1
+                             * elsewhere). It includes any wait for the game's commands, so
+                             * it reads as GPU-bound only when well above update. */
+                            SH_DBG("[PERF]   per frame: present=%.1f tail=%.1f top=%.1f update=%.1f fsq=%.1f sync=%.1f gpu=%.1f ms | mapIdx %d",
+                                   s_perfPhase[0] / n, s_perfPhase[1] / n, s_perfPhase[2] / n, s_perfPhase[3] / n,
+                                   s_perfPhase[4] / n, s_perfPhase[5] / n,
+                                   g_PsyX_GpuMsCount > 0 ? g_PsyX_GpuMsSum / g_PsyX_GpuMsCount : -1.0,
+                                   g_SavegamePtr != NULL ? (int)g_SavegamePtr->mapIdx : -1);
+                        }
+                        {
+                            /* What the frames asked of the renderer: many draws or
+                             * binds point at submission, a high cover at fill (a few
+                             * triangles painted over the screen again and again). */
+                            extern unsigned int g_PsxPerfSplits, g_PsxPerfBinds, g_PsxPerfFilterSets, g_PsxPerfTris;
+                            extern unsigned int g_PsxPerfBigTris, g_PsxPerfCharaVerts, g_PsxPerfFrames;
+                            extern double       g_PsxPerfCover, g_PsxPerfCoverWorst;
+                            extern int          g_PsxUsePgxp, g_cfg_textureFilter;
+
+                            if (g_PsxPerfFrames > 0)
+                            {
+                                double n = (double)g_PsxPerfFrames;
+                                SH_DBG("[PERF]   drawn per frame: draws=%.0f binds=%.0f filter-sets=%.0f world tris=%.0f chara verts=%.0f "
+                                       "cover=%.1fx (worst frame %.1fx) oversize tris=%.1f | pgxp=%d filter=%d pplight=%d hero=%d fl=%d",
+                                       g_PsxPerfSplits / n, g_PsxPerfBinds / n, g_PsxPerfFilterSets / n, g_PsxPerfTris / n,
+                                       g_PsxPerfCharaVerts / n, g_PsxPerfCover / n, g_PsxPerfCoverWorst, g_PsxPerfBigTris / n,
+                                       g_PsxUsePgxp, g_cfg_textureFilter, g_PcConfig.perPixelLighting, g_PcConfig.heroLight,
+                                       g_PcConfig.flashlightMode);
+                            }
+                            /* Out of video memory reads exactly like a GPU that is too
+                             * slow, and nothing drawn explains it; this is the only
+                             * figure that tells the two apart. */
+                            {
+                                extern void HiresOverride_VramReport(int* totalMb, int* freeMb, int* packMb);
+                                int vTotal = 0, vFree = 0, vPack = 0;
+
+                                HiresOverride_VramReport(&vTotal, &vFree, &vPack);
+                                if (vTotal > 0)
+                                    SH_DBG("[PERF]   video memory: %d MB free of %d MB | texture packs hold %d MB (budget %d MB)",
+                                           vFree, vTotal, vPack, g_PcConfig.texpackBudgetMb);
+                                {
+                                    extern int Pc_Vram_Process(int* usedMb, int* budgetMb);
+                                    int        used = 0, budget = 0;
+
+                                    if (Pc_Vram_Process(&used, &budget))
+                                        SH_DBG("[PERF]   video memory, this game: %d MB of the %d MB Windows allows it%s", used, budget,
+                                               used > budget ? " (OVER: Windows is moving its textures to system memory)" : "");
+                                }
+                            }
+                            /* cover above is bounding boxes; this is what the card
+                             * shaded. Screens are of the window, so supersampling and
+                             * the shadow map's own pass count on top. */
+                            {
+                                extern double g_PsyX_GpuSamplesSum;
+                                extern int    g_PsyX_GpuMsCount, g_windowWidth, g_windowHeight;
+
+                                if (g_PsyX_GpuMsCount > 0 && g_windowWidth > 0 && g_windowHeight > 0)
+                                {
+                                    double px = g_PsyX_GpuSamplesSum / g_PsyX_GpuMsCount;
+                                    SH_DBG("[PERF]   shaded per frame: %.1f million pixels = %.1f screens of %dx%d",
+                                           px / 1.0e6, px / ((double)g_windowWidth * g_windowHeight),
+                                           g_windowWidth, g_windowHeight);
+                                }
+                                g_PsyX_GpuSamplesSum = 0.0;
+                            }
+                            {
+                                extern double g_PsyX_GpuBucketMs[4], g_PsyX_GpuBucketPx[4];
+                                extern int    g_PsyX_GpuMsCount;
+
+                                if (g_PsyX_GpuMsCount > 0)
+                                {
+                                    double n = (double)g_PsyX_GpuMsCount;
+                                    SH_DBG("[PERF]   gpu by pass, ms / million pixels per frame: shadow map %.1f / %.1f | PSX prims %.1f / %.1f | "
+                                           "skinned meshes %.1f / %.1f | rest %.1f / %.1f",
+                                           g_PsyX_GpuBucketMs[0] / n, g_PsyX_GpuBucketPx[0] / n / 1.0e6,
+                                           g_PsyX_GpuBucketMs[1] / n, g_PsyX_GpuBucketPx[1] / n / 1.0e6,
+                                           g_PsyX_GpuBucketMs[2] / n, g_PsyX_GpuBucketPx[2] / n / 1.0e6,
+                                           g_PsyX_GpuBucketMs[3] / n, g_PsyX_GpuBucketPx[3] / n / 1.0e6);
+                                }
+                                memset(g_PsyX_GpuBucketMs, 0, sizeof(g_PsyX_GpuBucketMs));
+                                memset(g_PsyX_GpuBucketPx, 0, sizeof(g_PsyX_GpuBucketPx));
+                            }
+                            {
+                                extern double       g_PsyX_CpuParseMs, g_PsyX_CpuDrawMs, g_PsyX_CpuSwapMs, g_PsyX_CpuMeshMs;
+                                extern unsigned int g_PsxSplitWhy[7], g_PsxPerfMeshDraws;
+                                double              n = (double)s_perfFrames;
+
+                                SH_DBG("[PERF]   cpu per frame: build vertices %.1f ms | submit draws %.1f ms (replacement meshes: %.1f draws, %.2f ms) | "
+                                       "swap (gpu + vsync wait) %.1f ms",
+                                       g_PsyX_CpuParseMs / n, g_PsyX_CpuDrawMs / n, g_PsxPerfMeshDraws / n, g_PsyX_CpuMeshMs / n,
+                                       g_PsyX_CpuSwapMs / n);
+                                g_PsyX_CpuMeshMs   = 0.0;
+                                g_PsxPerfMeshDraws = 0;
+                                SH_DBG("[PERF]   draw calls per frame started by: texture %.0f | blend %.0f | depth mode %.0f | texture offset %.0f | "
+                                       "clip %.0f | after a mesh %.0f | other %.0f",
+                                       g_PsxSplitWhy[2] / n, g_PsxSplitWhy[1] / n, g_PsxSplitWhy[3] / n, g_PsxSplitWhy[4] / n,
+                                       g_PsxSplitWhy[5] / n, g_PsxSplitWhy[0] / n, g_PsxSplitWhy[6] / n);
+                                {
+                                    extern unsigned int g_PcNightCulled, g_PcNightSeen, g_PcNightBlack, g_PcNightMeshes;
+                                    extern int          g_PcNightCull;
+                                    extern s32          g_PcNightFarLast, g_PcNightEnv[3];
+
+                                    SH_DBG("[PERF]   night cull %s: %.0f world faces per frame dropped | meshes %.0f, faces tested %.0f, lit black %.0f | "
+                                           "fog %d far %d, light mode %d, cull depth %d",
+                                           g_PcNightCull ? "on" : "off", g_PcNightCulled / n, g_PcNightMeshes / n, g_PcNightSeen / n,
+                                           g_PcNightBlack / n, (int)g_PcNightEnv[0], (int)g_PcNightEnv[1],
+                                           (int)g_PcNightEnv[2], (int)g_PcNightFarLast);
+                                    g_PcNightCulled = g_PcNightSeen = g_PcNightBlack = g_PcNightMeshes = 0;
+                                }
+                                g_PsyX_CpuParseMs = g_PsyX_CpuDrawMs = g_PsyX_CpuSwapMs = 0.0;
+                                memset(g_PsxSplitWhy, 0, sizeof(g_PsxSplitWhy));
+                            }
+                            g_PsxPerfSplits = g_PsxPerfBinds = g_PsxPerfFilterSets = g_PsxPerfTris = 0;
+                            g_PsxPerfBigTris = g_PsxPerfCharaVerts = g_PsxPerfFrames = 0;
+                            g_PsxPerfCover = g_PsxPerfCoverWorst = 0.0;
+                        }
+                        {
+                            extern double g_PsyX_GpuMsSum;
+                            extern int    g_PsyX_GpuMsCount;
+                            g_PsyX_GpuMsSum = 0.0;
+                            g_PsyX_GpuMsCount = 0;
+                        }
+                        memset(s_perfPhase, 0, sizeof(s_perfPhase));
+                        s_perfPhaseFrames = 0;
                         s_perfFrames = 0; s_perfAccumMs = 0; s_perfWorstMs = 0; s_perfVbAccum = 0;
                     }
                 }
@@ -3174,6 +3486,15 @@ void MainLoop(void) // 0x80032EE0
             dtRaw    = MIN(dtTrue, PC_DT_STEP_15FPS);
             dtCapped = MIN(dtRaw, PC_DT_STEP_30FPS);
 
+            /* The ~22s escape-run movie in the Good+ ending (ME_03300) otherwise
+             * banked the 2s debt maximum and fast-forwarded the scene after it. */
+            if (g_PcFmvClockDiscard)
+            {
+                g_PcFmvClockDiscard = 0;
+                s_cutsceneDebt      = 0;
+                dtTrue              = dtCapped;
+            }
+
             if (pcInCutscene && !pcConsoleFrozen)
             {
                 s_cutsceneDebt += dtTrue - dtCapped;
@@ -3236,6 +3557,9 @@ void MainLoop(void) // 0x80032EE0
         ML_TRACE("GsSwapDispBuff");
         // Draw objects?
         GsSwapDispBuff();
+#ifdef SH_PC_PORT
+        s_sfSwapEnd = (unsigned int)SDL_GetTicks();
+#endif
         ML_TRACE("post-GsSwapDispBuff");
 #ifdef SH_PC_PORT
         /* Numpad .: (1) always logs Harry's detailed position with a unique
@@ -3333,7 +3657,15 @@ void MainLoop(void) // 0x80032EE0
              * g_PcWorldDrawnThisFrame already reflects THIS frame -- the hold
              * ends on the very first world frame and nothing is stretched at
              * all. Waiting for a second frame left two stretched ones. */
-            if (bg2dHeld && g_Pc2dBackgroundActive <= 0 && g_PcWorldDrawnThisFrame)
+            /* A presented freeze-frame is the world too: the captured frame is
+             * blitted over the whole window, so holding 4:3 here only framed
+             * the fade drawn over it. Coming back from the Save/Load/Option
+             * screens to the pause menu, the fade-in darkened the 4:3 middle
+             * while the frozen world sat at full brightness in the side bars
+             * for the 300ms the hold outlived the screen. */
+            extern int g_PsxPresentLastFrame;
+            if (bg2dHeld && g_Pc2dBackgroundActive <= 0 &&
+                (g_PcWorldDrawnThisFrame || g_PsxPresentLastFrame))
             {
                 s_bg2dHoldUntilMs = 0;
                 bg2dHeld          = 0;
@@ -3348,10 +3680,28 @@ void MainLoop(void) // 0x80032EE0
              * Honour bg2dHeld immediately (these are stable screens, not a fade
              * transient to ride out — the countdown would flash a stretched
              * frame before snapping). */
+            /* The store-protect flag doubles as the paper-map "2D screen up"
+             * signal, but the map7_s03 ending raises it too, for its palettes,
+             * while drawing a full 3D scene under letterbox bars. A cutscene is
+             * never a 2D screen, so the flag must not narrow one. (Only reaches
+             * here since the map DLLs stopped carrying a private copy of the
+             * flag; before that the ending's write never left the DLL.) */
+            const int cutsceneLive = ((g_SysWork.sysFlags & SysFlag_CutsceneActive) ||
+                                      g_SysWork.cutsceneBorderState != CutsceneBorderState_None) ? 1 : 0;
             int wantHorPlus = (g_GameWork.gameState == GameState_InGame &&
-                               !g_PsxSkipFramebufferStore &&
+                               !(g_PsxSkipFramebufferStore && !cutsceneLive) &&
                                !g_PcMapScreenActive &&
                                !bg2dHeld) ? 1 : 0;
+
+            /* The same question the renderer needs answered for texture
+             * filtering: is this frame the 3D world, or one of the flat screens
+             * that runs inside the in-game state? A POLY primitive on a world
+             * frame is world geometry, and marking it so is what stops walls
+             * and tree quads rendering point-sampled because their vertices
+             * missed the view-space shadow. Deliberately the same expression
+             * rather than a second opinion -- the two must not disagree about
+             * what a world frame is. */
+            { extern int g_PsxFrame3dClass; g_PsxFrame3dClass = wantHorPlus; }
             /* The grace period below used to be a FRAME count (6), i.e. 200ms at
              * 30fps but only 100ms at 60 and 42ms at 144 -- while the fade it
              * exists to ride out takes a fixed wall-clock time. At high
@@ -3372,6 +3722,15 @@ void MainLoop(void) // 0x80032EE0
                  * the deadline elapsed so a following non-bg2d frame stays 4:3. */
                 s_narrowOffAtMs    = 1;
                 g_PcHorPlusEnabled = 0;
+            }
+            else if ((g_Screen_FadeStatus & 0x7) >= ScreenFadeState_ResetTimestep &&
+                     (g_Screen_FadeStatus & 0x7) <= ScreenFadeState_FadeInStart)
+            {
+                /* The fade tile is fully opaque, so it IS the image: nothing
+                 * behind it can be squished, but narrowing clips the tile to the
+                 * 4:3 viewport. Black-on-black hides that; the white fade into
+                 * the post-Floatstinger map load showed as a pillarboxed white
+                 * frame. Keep whatever framing the fade started under. */
             }
             else if (!g_PcWorldDrawnThisFrame)
             {
@@ -3420,7 +3779,13 @@ void MainLoop(void) // 0x80032EE0
         {
             extern int g_PsxItemTakeActive;
             extern int g_PcPickupItemActive;
-            g_PsxItemTakeActive = g_PcPickupItemActive;
+            /* Only while the world itself is frozen behind the item. On the
+             * boundary frame after Yes the flag is still up but the world is
+             * drawn live, and the take screen's ortho (no vertical crop, its
+             * own PAR) then framed the live world: a one-frame jump of the
+             * characters and thin bars at the sides. Same gate as the item
+             * pass's GTE offset below. */
+            g_PsxItemTakeActive = g_PcPickupItemActive && !g_PcWorldDrawnThisFrame;
         }
 
         /* Fixed-angle camera shots frame the top of the scene clipped vs PSX (e.g. a
@@ -3507,38 +3872,19 @@ void MainLoop(void) // 0x80032EE0
 
             SetGeomOffset(0, ofy);
 
-#ifdef SH_PC_PORT
-            /* [CUTDIAG] one line/second: which framing knobs are live, so a
-             * "cutscene squashed/shifted vs emulator" report names the cause
-             * (vshift ofy vs vscale crop vs HorPlus mode) instead of guessing. */
-            {
-                extern int   g_PcHorPlusEnabled;
-                extern int   g_PsxCutsceneActive;
-                extern int   g_PsxFixedCamActive;
-                extern float g_PsxWorldVScale;
-                extern float g_PsxCutsceneVScale;
-                static s32   s_cutDiagCtr = 0;
-                if (++s_cutDiagCtr >= 60)
-                {
-                    s_cutDiagCtr = 0;
-                    SH_DBG("[CUTDIAG] state=%d sys=%d cut=%d border=%d fixed=%d tpc=%d ofy=%d | horplus=%d vscale=%.3f cutvscale=%.3f wsmode=%d",
-                           (int)g_GameWork.gameState, (int)g_SysWork.sysState,
-                           (int)g_PsxCutsceneActive, (int)g_SysWork.cutsceneBorderState,
-                           (int)g_PsxFixedCamActive, (int)g_DebugThirdPersonCam, (int)ofy,
-                           (int)g_PcHorPlusEnabled, g_PsxWorldVScale, g_PsxCutsceneVScale,
-                           (int)g_PcConfig.widescreenMode);
-                }
-            }
-#endif
         }
 
         /* Suppress dither on 2D-only states (logos, menus, map screen,
          * inventory, options, save/load). Dither makes flat-shaded UI
          * art look chewed-up at high resolution. Keep it for 3D gameplay
-         * + cutscenes (InGame state covers both). Read by PsyCross via
+         * + cutscenes (InGame state covers both), and for the loading
+         * screens (Harry running, the area pictures), which the console
+         * dithers like gameplay. Read by PsyCross via
          * extern int g_PsxDitherSuppressed in PsyX_render.cpp. */
         extern int g_PsxDitherSuppressed;
-        g_PsxDitherSuppressed = (g_GameWork.gameState == GameState_InGame) ? 0 : 1;
+        g_PsxDitherSuppressed = (g_GameWork.gameState == GameState_InGame ||
+                                 g_GameWork.gameState == GameState_MainLoadScreen ||
+                                 g_GameWork.gameState == GameState_LoadMapScreen) ? 0 : 1;
 
         /* Set by the game (game_sys_states.c) while a state freezes the world and presents
          * the captured FOGGY gameplay frame behind a message: the literal PAUSED screen
@@ -3603,8 +3949,21 @@ void MainLoop(void) // 0x80032EE0
             g_PsyX_FogColor[1] = PC_WorldEnvWork.fog.color.g / 255.0f;
             g_PsyX_FogColor[2] = PC_WorldEnvWork.fog.color.b / 255.0f;
         }
-        else if (g_GameWork.gameState == 11 && g_SysWork.sysState == SysState_GameOver) {
-            /* GAME OVER renders its own death scene; the sky is meant to be black there.
+        else if (g_GameWork.gameState == 11 && g_SysWork.sysState == SysState_GameOver &&
+                 !g_PcWorldDrawnThisFrame) {
+            /* GAME OVER renders its own death scene; the sky is meant to be black there --
+             * but only once the world has stopped being drawn.
+             *
+             * The !g_PcWorldDrawnThisFrame test is the last instance of the black-sky
+             * flash described further down, and the reported one: dying snapped the sky BLACK for about a
+             * second while the death played out. SysState_GameOver_Update does not set
+             * BgmStatusFlag_Pause until its step 2, so steps 0 and 1 -- the setup frame
+             * and the half-second fade-out over the body -- still run the gameplay world
+             * update and draw (the gate is on the pause flag, not on sysState). Forcing
+             * the clear black there painted the uncovered fog/sky region black under a
+             * lit world, exactly as MenuActive used to. From step 2 the world is gone,
+             * the flag is clear, and this branch blacks the GAME OVER text and death-tip
+             * screens as it always did.
              *
              * This branch used to ALSO force black on any gameState==11 frame with
              * SysFlag_MenuActive — that was the one-frame BLACK-SKY FLASH on opening the
@@ -3640,30 +3999,6 @@ void MainLoop(void) // 0x80032EE0
                 g_GameWork.background2dColor.r = PC_WorldEnvWork.fog.color.r;
                 g_GameWork.background2dColor.g = PC_WorldEnvWork.fog.color.g;
                 g_GameWork.background2dColor.b = PC_WorldEnvWork.fog.color.b;
-                /* [GREYFLASH] v2. v1 logged EVERY fog-clear frame and burned its
-                 * cap on normal frames in seconds. The flash = a fog-coloured
-                 * clear presented while the world draws (almost) nothing, so
-                 * gate on the renderer's per-frame vertex tally instead: a real
-                 * world frame parses thousands of vertices, a flash frame
-                 * nearly none (one frame of lag -- the tally describes the
-                 * previous frame -- fine for detection). Re-arms over time so a
-                 * long session keeps capturing. */
-                {
-                    extern int g_freezeFrameValid, g_PsxLastFrameVerts;
-                    static s32 s_gfLogs = 0;
-                    static u32 s_gfWindowMs = 0;
-                    u32 nowMs = SDL_GetTicks();
-                    if (nowMs - s_gfWindowMs > 10000) { s_gfWindowMs = nowMs; s_gfLogs = 0; }
-                    if (g_PsxLastFrameVerts < 900 && s_gfLogs < 8) {
-                        s_gfLogs++;
-                        SH_DBG("[GREYFLASH] emptyframe verts=%d sys=%d worldDrawn=%d present=%d freezeValid=%d bg2dHeld=%d fog=(%d,%d,%d)",
-                               g_PsxLastFrameVerts,
-                               (int)g_SysWork.sysState, (int)g_PcWorldDrawnThisFrame,
-                               (int)g_PsxPresentLastFrame, (int)g_freezeFrameValid, (int)bg2dHeld,
-                               (int)PC_WorldEnvWork.fog.color.r, (int)PC_WorldEnvWork.fog.color.g,
-                               (int)PC_WorldEnvWork.fog.color.b);
-                    }
-                }
             } else {
                 g_GameWork.background2dColor.r = 0;
                 g_GameWork.background2dColor.g = 0;
@@ -3672,70 +4007,6 @@ void MainLoop(void) // 0x80032EE0
             g_PsyX_FogColor[0] = PC_WorldEnvWork.fog.color.r / 255.0f;
             g_PsyX_FogColor[1] = PC_WorldEnvWork.fog.color.g / 255.0f;
             g_PsyX_FogColor[2] = PC_WorldEnvWork.fog.color.b / 255.0f;
-        }
-        /* [ENVDIAG] -- the whole-scene "lighter and greyer for a frame" flicker.
-         *
-         * Two instruments aimed at GATES (the flashlight dim, the shadow pass)
-         * both came back with no transitions at all while the flicker was
-         * happening, which rules those out and says the cause is not a gate. So
-         * this one is aimed at the OUTPUT instead: every value that can change
-         * how bright the scene renders, reported whenever ANY of them moves.
-         * Whatever makes the frame greyer has to move one of these -- or none
-         * of them, which is itself the answer (it would mean the env is stable
-         * and the cause is geometry//texture side, not lighting).
-         *
-         * fogRamp is sampled rather than hashed in full: it is derived from
-         * near/far, so a handful of points across it moves whenever it does. */
-        {
-            static u32 s_envKey  = 0xFFFFFFFFu;
-            static s32 s_envLogs = 0;
-
-            u32 key = (u32)PC_WorldEnvWork.fog.nearDistance * 2654435761u
-                    ^ (u32)PC_WorldEnvWork.fog.farDistance * 2246822519u
-                    ^ (u32)PC_WorldEnvWork.field_20 * 3266489917u
-                    ^ (u32)PC_WorldEnvWork.screenBrightness * 668265263u
-                    ^ (u32)PC_WorldEnvWork.field_2C.m[0][0] * 374761393u
-                    ^ (u32)(PC_WorldEnvWork.fog.color.r
-                            | (PC_WorldEnvWork.fog.color.g << 8)
-                            | (PC_WorldEnvWork.fog.color.b << 16))
-                    ^ (u32)(PC_WorldEnvWork.field_0
-                            | (PC_WorldEnvWork.isFogEnabled << 1)
-                            | (PC_WorldEnvWork.field_2 << 2)
-                            | (PC_WorldEnvWork.field_3 << 8))
-                    ^ (u32)(PC_WorldEnvWork.worldTintColor.r
-                            | (PC_WorldEnvWork.worldTintColor.g << 8)
-                            | (PC_WorldEnvWork.worldTintColor.b << 16)) * 2135587861u
-                    ^ (u32)(PC_WorldEnvWork.fogRamp[0]
-                            | (PC_WorldEnvWork.fogRamp[32] << 8)
-                            | (PC_WorldEnvWork.fogRamp[64] << 16)
-                            | (PC_WorldEnvWork.fogRamp[127] << 24));
-
-            if (key != s_envKey && s_envLogs < 100 && g_GameWork.gameState == 11)
-            {
-                s_envKey = key;
-                s_envLogs++;
-                SH_DBG("[ENVDIAG] fog=%d near=%d far=%d col=(%d,%d,%d) lgt=%d bri=%d "
-                       "f0=%d f2=%d f3=%d mat00=%d tint=(%d,%d,%d) ramp=%d/%d/%d/%d",
-                       (int)PC_WorldEnvWork.isFogEnabled,
-                       (int)PC_WorldEnvWork.fog.nearDistance,
-                       (int)PC_WorldEnvWork.fog.farDistance,
-                       (int)PC_WorldEnvWork.fog.color.r,
-                       (int)PC_WorldEnvWork.fog.color.g,
-                       (int)PC_WorldEnvWork.fog.color.b,
-                       (int)PC_WorldEnvWork.field_20,
-                       (int)PC_WorldEnvWork.screenBrightness,
-                       (int)PC_WorldEnvWork.field_0,
-                       (int)PC_WorldEnvWork.field_2,
-                       (int)PC_WorldEnvWork.field_3,
-                       (int)PC_WorldEnvWork.field_2C.m[0][0],
-                       (int)PC_WorldEnvWork.worldTintColor.r,
-                       (int)PC_WorldEnvWork.worldTintColor.g,
-                       (int)PC_WorldEnvWork.worldTintColor.b,
-                       (int)PC_WorldEnvWork.fogRamp[0],
-                       (int)PC_WorldEnvWork.fogRamp[32],
-                       (int)PC_WorldEnvWork.fogRamp[64],
-                       (int)PC_WorldEnvWork.fogRamp[127]);
-            }
         }
 #endif
         ML_TRACE("GsSortClear");
@@ -3793,7 +4064,11 @@ void MainLoop(void) // 0x80032EE0
                  * valid chain pointers, otherwise the truncate-on-bad-
                  * cur path here erases the picked-up item. */
                 uintptr_t subLo = 0, subHi = 0;
+                uintptr_t farLo = 0, farHi = 0;
+                extern void Pc_FarOt_GetBounds(uintptr_t* lo, uintptr_t* hi);
                 GsSortOt_GetSubrootBounds(&subLo, &subHi);
+                /* Whole-map far list nodes, spliced into the last bucket. */
+                Pc_FarOt_GetBounds(&farLo, &farHi);
                 /* CRITICAL: validate `cur` BEFORE any field access — including
                  * the loop condition's isendprim(cur), which reads cur->addr
                  * (a 64-bit pointer load). If ot0->tag itself was corrupted
@@ -3831,7 +4106,8 @@ void MainLoop(void) // 0x80032EE0
                     uintptr_t curAddr = (uintptr_t)cur;
                     int curOk = ((curAddr >= pktLo && curAddr < pktHi) ||
                                  (curAddr >= otLo  && curAddr < otHi)  ||
-                                 (subLo && curAddr >= subLo && curAddr < subHi));
+                                 (subLo && curAddr >= subLo && curAddr < subHi) ||
+                                 (curAddr >= farLo && curAddr < farHi));
                     if (pmapTrace && w2 < 200) {
                         u8 dbgCode = curOk ? ((P_TAG*)cur)->code : 0xFF;
                         int dbgLen = curOk ? getlen(cur) : -1;
@@ -3988,7 +4264,85 @@ void MainLoop(void) // 0x80032EE0
             }
         }
 #endif
+#ifdef SH_PC_PORT
+        {
+            /* Hospital kitchens, director's office furniture, the Otherworld
+             * plate door and bloodsucker room window may overlap in the PSX
+             * ordering table. Test opaque world depth only in these rooms;
+             * restore the diagnostic setting before any other OT draw. */
+            extern int g_PsxWorldDepthAlways;
+            int prevWorldDepthAlways = g_PsxWorldDepthAlways;
+            if (g_GameWork.gameState == GameState_InGame && g_SavegamePtr != NULL &&
+                ((g_SavegamePtr->mapIdx == MapIdx_MAP3_S01 &&
+                  (g_SavegamePtr->mapRoomIdx == 10 || g_SavegamePtr->mapRoomIdx == 11)) ||
+                 (g_SavegamePtr->mapIdx == MapIdx_MAP3_S04 && g_SavegamePtr->mapRoomIdx == 10) ||
+                 (g_SavegamePtr->mapIdx == MapIdx_MAP3_S03 &&
+                  (g_SavegamePtr->mapRoomIdx == 29 || g_SavegamePtr->mapRoomIdx == 35))))
+                g_PsxWorldDepthAlways = 0;
+            GsDrawOt(&g_OrderingTable0[g_ActiveBufferIdx]);
+            g_PsxWorldDepthAlways = prevWorldDepthAlways;
+
+            /* The target holds the 3D world alone at this point. The item
+             * and map screens run their own camera through the same
+             * globals, so GsWSMATRIX does not describe those frames. */
+            {
+                /* The volumetric fog's pass goes on before the frame
+                 * generator takes the world layer, so it is reprojected
+                 * with the world instead of being taken for an overlay. */
+                extern int  g_PcPickupItemActive;
+                extern int  g_PsxPresentLastFrame;
+                extern void PsyX_VolFog_Composite(int worldValid);
+
+                PsyX_VolFog_Composite(g_GameWork.gameState == GameState_InGame && g_PcWorldDrawnThisFrame &&
+                                      !g_PcPickupItemActive && !g_PcMapScreenActive && !g_PsxPresentLastFrame);
+            }
+            if (g_PsyX_FrameInterp)
+            {
+                extern int g_PcPickupItemActive;
+                extern int g_PsxPresentLastFrame;
+                short      rot[9];
+                int        trans[3];
+                int        i;
+
+                for (i = 0; i < 9; i++)
+                    rot[i] = GsWSMATRIX.m[i / 3][i % 3];
+                for (i = 0; i < 3; i++)
+                    trans[i] = (int)GsWSMATRIX.t[i];
+
+                /* Characters carry their own motion; positions are Q12
+                 * metres, the view matrix works in Q8. */
+                {
+                    int actXyz[8 * 3];
+                    int actIds[8];
+                    int n = 0;
+
+                    actIds[n]         = 1;
+                    actXyz[n * 3 + 0] = Q12_TO_Q8(g_SysWork.playerWork.player.position.vx);
+                    actXyz[n * 3 + 1] = Q12_TO_Q8(g_SysWork.playerWork.player.position.vy);
+                    actXyz[n * 3 + 2] = Q12_TO_Q8(g_SysWork.playerWork.player.position.vz);
+                    n++;
+                    for (i = 0; i < NPC_COUNT_MAX && n < 8; i++)
+                    {
+                        if (g_SysWork.npcs[i].model.charaId == Chara_None)
+                            continue;
+                        actIds[n]         = 2 + i;
+                        actXyz[n * 3 + 0] = Q12_TO_Q8(g_SysWork.npcs[i].position.vx);
+                        actXyz[n * 3 + 1] = Q12_TO_Q8(g_SysWork.npcs[i].position.vy);
+                        actXyz[n * 3 + 2] = Q12_TO_Q8(g_SysWork.npcs[i].position.vz);
+                        n++;
+                    }
+                    PsyX_FrameInterp_SetActors(actXyz, actIds, n);
+                }
+
+                PsyX_FrameInterp_CaptureWorld(rot, trans,
+                    g_GameWork.gameState == GameState_InGame && g_PcWorldDrawnThisFrame &&
+                    !g_PcPickupItemActive && !g_PcMapScreenActive && !g_PsxPresentLastFrame,
+                    s_PcFrameTickHz);
+            }
+        }
+#else
         GsDrawOt(&g_OrderingTable0[g_ActiveBufferIdx]);
+#endif
 #ifdef SH_PC_PORT
         {
             extern int g_PcPickupItemActive;
@@ -4142,9 +4496,24 @@ void MainLoop(void) // 0x80032EE0
                                   g_SysWork.sysState == SysState_MapScreen   ||
                                   g_SysWork.sysState == SysState_SaveMenu0   ||
                                   g_SysWork.sysState == SysState_SaveMenu1;
-            const int uiIsMenu = uiMenuState && !uiWorldOnScreen;
+            /* While the fade is opaque it IS the image and the gate holds the
+             * framing the fade started under (see its fade branch); the frame
+             * was cleared with that framing too. Narrowing here anyway on the
+             * tick a menu screen took over left the opaque fade in the 4:3
+             * middle and the bars showing that clear, the stale fog colour, for
+             * a frame (entering OPTION from pause or from gameplay). */
+            const int uiFadeOpaque = (g_Screen_FadeStatus & 0x7) >= ScreenFadeState_ResetTimestep &&
+                                     (g_Screen_FadeStatus & 0x7) <= ScreenFadeState_FadeInStart;
+            const int uiIsMenu = uiMenuState && !uiWorldOnScreen && !uiFadeOpaque;
 
-            g_PcHorPlusEnabled = uiIsMenu ? 0 : g_PcHorPlusGate;
+            /* Character Select over gameplay lays out like it does on the
+             * title screen (widened native menu, g_PsxWideMenu), but the world
+             * behind it keeps the gameplay gate on, and this pass then framed
+             * the menu as gameplay: zoomed in at 16:9. */
+            extern int Pc_CharaSelect_IsOpen(void);
+            const int uiCharaSelect = Pc_CharaSelect_IsOpen();
+
+            g_PcHorPlusEnabled = (uiIsMenu || uiCharaSelect) ? 0 : g_PcHorPlusGate;
             g_PsxUIOrthoPass   = 1;
             GsDrawOt(&g_OrderingTable2[g_ActiveBufferIdx]);
             g_PsxUIOrthoPass   = 0;

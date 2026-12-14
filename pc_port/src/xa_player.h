@@ -22,12 +22,15 @@ void XaPlayer_Stop(void);
 void XaPlayer_Update(void);
 
 /* Play a loose PCM WAV (8/16-bit, mono/stereo) through the voice source, same
- * pacing as a disc line of the WAV's length. Returns 0 (nothing changed) when
- * the file is missing/unsupported, loose files are off, or a disc line is
- * still producing audio. */
+ * pacing as a disc line of the WAV's length. While a disc line is still
+ * producing audio the file is mixed into it instead, and plays on alone if it
+ * outlasts that line. Returns 0 (nothing changed) when the file is
+ * missing/unsupported or loose files are off. */
 int XaPlayer_PlayFile(const char* path);
-/* Stop only if a loose file is what is playing; a disc line is left alone. */
+/* Stop only a loose file (playing or mixed); a disc line is left alone. */
 void XaPlayer_StopFile(void);
+/* True while a loose file started by XaPlayer_PlayFile is still being heard. */
+int XaPlayer_FileAudible(void);
 void XaPlayer_SetVolume(int16_t volLeft, int16_t volRight);
 
 /* Console-freeze hold: pauses the OpenAL voice source and freezes the PSX
@@ -41,15 +44,28 @@ void XaPlayer_SetPauseHold(int hold);
  * drain instead of pad-end — see the definition for the map6_s04 rationale. */
 int Xa_IsVoiceAudioDraining(void);
 
-/* True while the post-voice inter-line gap (cutscene_line_gap_ms) is still
- * running after a cutscene voice's real audio ended — held by the cutscene
- * page-advance so the next line doesn't fire back-to-back. */
-int Xa_VoiceGapHold(void);
-
 /* Master XA (FMV/voice) volume multiplier in [0,1], applied on top of the
  * game-driven per-track gain. Set from config / console / options menu. */
 extern float g_PcXaVolume;
 void XaPlayer_SetMasterVolume(float v);
+
+/* PSX voice-start model (xa_seek_model.c): a shadow of the console's sound
+ * task pool. sd_call.c reports every voice request as it queues it, every
+ * other task (music, sound banks) with the music volume and the loaded banks
+ * of that moment, and calls Frame once per pool pass; the model answers with
+ * how long the player holds the line's first sound (consumed once per line)
+ * and whether a voiced page is still waiting for its line (0 no, 1 hold an
+ * undrawn page, 2 the console's streaming state 4). */
+void     Pc_XaSeek_PlayRequest(uint16_t xaIdx);
+void     Pc_XaSeek_StopRequest(void);
+void     Pc_XaSeek_PreloadRequest(uint16_t xaIdx);
+void     Pc_XaSeek_StopIfActive(void);
+void     Pc_XaSeek_TaskAdd(int task, int bgmVol, const uint16_t* lastVab);
+void     Pc_XaSeek_Frame(void);
+void     Pc_XaSeek_OnPlayTask(uint16_t xaIdx, int xaVol);
+uint32_t Pc_XaSeek_LineDelayMs(void);
+int      Pc_XaSeek_PageGate(void);
+void     Pc_XaSeek_SetPauseHold(int hold);
 
 #ifdef __cplusplus
 }

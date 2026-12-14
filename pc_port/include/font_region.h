@@ -74,6 +74,95 @@ void Font_ApplyRegionPatches(void);
 void Font_PatchPolishGlyphs(void* pixels, int widthWords, int height);
 void Font_UsePolishLayout(void);
 
+/* Portuguese: the 126-cell layout plus its accented capitals, whose combining
+ * marks are built into the cells Polish would otherwise use. */
+void Font_UsePortugueseLayout(void);
+void Font_PatchPortugueseGlyphs(void* pixels, int widthWords, int height);
+
+/* The same built letters on a hi-res font pack, which replaces the atlas
+ * through the override path and so never sees the 4bpp patch. Whole-cell
+ * copies, so `scale` (pixels per atlas pixel) is all it needs. */
+int  Font_PatchPackGlyphsHires(unsigned char* rgba, int w, int h, int scale);
+int  Font_HiresAtlasScale(int w, int h);
+
+/* Russian replaces the whole atlas with the Cyrillic one (font_ru.inc). */
+void Font_UseRussianLayout(void);
+
+/* Build the active pack's letterforms into freshly-read FONT16 pixels, before
+ * upload. No-op when the active pack needs no glyphs of its own. */
+void Font_PatchPackGlyphs(void* pixels, int widthWords, int height);
+
+/* Re-read and upload FONT16 immediately, so a language switch's glyphs and its
+ * advances change on the same frame. */
+void Font_AtlasReloadNow(void);
+
+/* Draw from the PAL 126-cell grid on a disc that does not carry it, so a pack
+ * language gets real accents instead of base letters. The grid itself is a
+ * pinned override there (Font_HiresGridSync). No-op on a PAL disc. */
+void Font_UseEurAtlas(void);
+
+/* Re-lay a FONT16 atlas between the US strip and the PAL grid so a font pack
+ * built for either region works on both. A pack already in the right shape is
+ * untouched. Updates *pixels/*w/*h in place; non-zero if it converted. */
+int  Font_FitAtlasToLayout(void** pixels, int* w, int* h);
+
+/* Same for a hi-res (RGBA) font pack, whose shape identifies its region by
+ * which atlas size divides it evenly. Returns the scale and a malloc'd image
+ * the caller frees, or 0 to use the pack as it is. */
+int  Font_FitHiresAtlasToLayout(const unsigned char* rgba, int w, int h,
+                                unsigned char** out, int* outW, int* outH,
+                                int* outUnits, int* outRows);
+
+/* Whether a draw pointed at the PAL cell grid (768,128) finds the PAL atlas:
+ * VRAM on a PAL disc, a pinned override built from eur16.tim elsewhere. The
+ * single owner of that rule; nothing may draw from that grid while it is 0. */
+int  Font_EurGridBacked(void);
+
+/* Bring the pinned grid override in line with the layout in force (register,
+ * rebuild for a new pack, or drop); Pc_LangInit calls it last. */
+void Font_HiresGridSync(void);
+/* The pinned grid override is registered and carries the pack's cells, so
+ * the loader leaves the disc's own strip unpatched. */
+int  Font_HiresGridLive(void);
+
+/* The Cyrillic atlas is in force. It replaces every cell, so no Latin hi-res
+ * pack can stand in for any of them. */
+int  Font_RussianLayoutActive(void);
+
+/* The Cyrillic HD font (loaded once, owned here): gamedata/load/1ST/FONT16_RU.png,
+ * or else gamedata/font/russian.ttf drawn into the same grid. NULL when there
+ * is neither. */
+const unsigned char* Font_RuHiresImage(int* outW, int* outH);
+
+/* The Cyrillic font in use is drawn from a TrueType face, which also gives the
+ * layout cells for the two letters the atlas lacks: 0x85 and 0x93. */
+int  Font_RuTtfLive(void);
+
+/* The Latin atlas drawn from the face default_font names, as a PAL-shaped
+ * image the caller frees, carrying the active pack's letters. NULL when the
+ * face is off (the Original preset, no file) or a font pack is installed. */
+unsigned char* Font_DefaultFaceImage(int* outW, int* outH);
+
+/* The built-in font may draw with these settings (the HD Font switch aside). */
+int  Font_DefaultFaceEligible(void);
+
+/* Rebuild the font after hd_font, the preset, the render size or an installed
+ * font pack changed. Without `force` it does nothing unless the built-in
+ * font's on/off state would change. */
+void Font_DefaultFaceRefresh(int force);
+
+/* The 84 base cells of a freshly read FONT16 are the retail Latin ones. */
+int  Font_AtlasIsRetailLatin(const void* pixels, int widthWords, int height);
+
+/* What a hi-res font pack was cut for, from its pixel size alone. */
+#define FONT_PACK_SHAPE_UNKNOWN 0
+#define FONT_PACK_SHAPE_US      1
+#define FONT_PACK_SHAPE_PAL     2
+int  Font_HiresPackShape(int w, int h);
+
+/* Whether a pack of that shape may be used for the language now active. */
+int  Font_HiresPackUsable(int shape);
+
 /* Return g_FontLayout to the region base (drops any fan-patch override or the
  * Polish layout). Pc_LangInit calls it first so every language switch derives
  * its layout from a clean slate. */

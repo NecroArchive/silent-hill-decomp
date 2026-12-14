@@ -2,6 +2,7 @@
 #include <SDL2/SDL.h>
 #include <PsyX/PsyX_public.h> /* PsyX_LookupGameControllerMapping / RawControllerBindHeld */
 #include "game.h"
+#include "pc_pick.h"
 #include "bodyprog/bodyprog.h"
 #include "bodyprog/screen/screen_data.h"
 #include "bodyprog/player.h"
@@ -10,11 +11,14 @@
 #include "bodyprog/collision/ray.h"
 #include "pc_combat.h"
 #include "pc_config.h"
+#include "pc_bind_input.h"
 #include "bodyprog/item_screens.h"
 #include "sh_log.h"      /* SH_DBG */
 #include "dbg_overlay.h" /* DbgOverlay_ToastLine — quick-heal result line */
 #include <stdio.h>
 #include "bodyprog/sound/sound_system.h"
+extern int Pc_ConsoleIsOpen(void);
+extern int g_DebugAnimKfView;
 
 extern const unsigned char* g_sdlKeyboardState;
 extern int PsyX_RawControllerButtonHeld(int sdlGameControllerButton);
@@ -38,6 +42,9 @@ q19_12 g_PcBulletRadMul    = Q12(1.0f); /* horizontal radius added = 1x collisio
  * Set by Pc_ExtraActionsUpdate on the bind edge; consumed + cleared by
  * Player_LogicUpdate (native state machine or the movement shim). */
 int g_PcQuickTurnRequest = 0;
+
+/* Optional native quick weapon hotkeys and bidirectional wheel (off by default). */
+int g_PcQuickWeaponsEnabled = 0;
 
 /* PC-only: 1 while the Rear Look bind is HELD in a TPS/OTS camera. Set every
  * frame by Pc_RearLookUpdate; consumed by Pc_TpsCamera_Apply (orbit +180) and
@@ -87,7 +94,7 @@ bool PC_KeyboardKeyClicked(int sdlScancode)
         s_keys[slot]  = sdlScancode;
         /* Seed prev with current held state — if the key is already down
          * when first queried, that's NOT a rising edge. */
-        s_prev[slot]  = g_sdlKeyboardState[sdlScancode] != 0;
+        s_prev[slot]  = BindInput_CodeHeld(sdlScancode) != 0;
         s_edge[slot]  = false;
         s_frame[slot] = g_PcInputFrame;
         return false;
@@ -96,7 +103,7 @@ bool PC_KeyboardKeyClicked(int sdlScancode)
     /* Resample only once per frame (per slot). Other call sites in the
      * same frame get the cached edge result. */
     if (s_frame[slot] != g_PcInputFrame) {
-        bool nowHeld = g_sdlKeyboardState[sdlScancode] != 0;
+        bool nowHeld = BindInput_CodeHeld(sdlScancode) != 0;
         s_edge[slot] = nowHeld && !s_prev[slot];
         s_prev[slot] = nowHeld;
         s_frame[slot] = g_PcInputFrame;
@@ -153,14 +160,16 @@ static int          s_padReload[2] = { -2, -2 }; /* [scheme]; -2 = unresolved */
 
 static void Pc_ReloadBindsResolve(void)
 {
+    static int s_gen = -1;
     const ControlScheme* sc[2];
     int i;
-    if (s_padReload[0] != -2) return;
+    if (s_padReload[0] != -2 && s_gen == g_PcBindsGen) return;
+    s_gen = g_PcBindsGen;
     sc[0] = &g_PcConfig.classic;
     sc[1] = &g_PcConfig.altcam;
     for (i = 0; i < 2; i++) {
-        s_kbReload[i]  = SDL_GetScancodeFromName(sc[i]->keyReload);
-        s_kbReload2[i] = SDL_GetScancodeFromName(sc[i]->keyReload2);
+        s_kbReload[i]  = (SDL_Scancode)BindInput_Code(sc[i]->keyReload);
+        s_kbReload2[i] = (SDL_Scancode)BindInput_Code(sc[i]->keyReload2);
         s_padReload[i] = (sc[i]->padReload[0] != '\0')
                           ? (int)PsyX_LookupGameControllerMapping(sc[i]->padReload, SDL_CONTROLLER_BUTTON_INVALID)
                           : SDL_CONTROLLER_BUTTON_INVALID;
@@ -203,6 +212,19 @@ static q19_12 s_reloadLatchT = 0;
 bool PC_PlayerManualReloadRequested(void)
 {
     return g_PcReloadRequest != 0;
+}
+
+/* Off, the reload button is the only way to reload. A touchscreen has no
+ * reload button, so touch controls keep the dry-fire reload whatever the
+ * setting. */
+int Pc_AutoReloadEnabled(void)
+{
+#if defined(__ANDROID__) || defined(SH_IOS) || defined(__EMSCRIPTEN__)
+    extern int Pc_Touch_Active(void);
+    if (Pc_Touch_Active())
+        return 1;
+#endif
+    return g_PcConfig.autoReload != 0;
 }
 
 static void Pc_ManualReloadSample(int sch)
@@ -350,6 +372,184 @@ void Pc_CycleWeapons(void)
     }
 }
 
+/* nextgun / nextmelee: the next owned weapon of one kind.
+ *
+ * Unlike Cycle Weapons this also works with the weapon raised, and shows it
+ * happening. The equip itself is only safe with the arms down (it reloads the
+ * weapon's tables), so a raised weapon is lowered first by holding the aim
+ * input off, the swap is made at the bottom, and the new one comes up: by the
+ * player's own held aim, or, with the weapon down, by a moment of aim fed in
+ * so the new weapon is seen raised and lowered. The game's own aim animation
+ * is the animation. */
+enum { NW_IDLE, NW_LOWER, NW_SHOW };
+#define NW_LOWER_MAX 90 /* frames to wait for the arms to come down */
+#define NW_SHOW_LEN  14 /* frames of fed-in aim after an unraised swap */
+
+static int s_nwPhase;
+static int s_nwFrames;
+static u8  s_nwTarget;
+
+static u8 Pc_NextWeaponOfKind(int guns)
+{
+    static const u8 gunOrder[]   = { InvItemId_Handgun, InvItemId_Shotgun, InvItemId_HuntingRifle, InvItemId_HyperBlaster };
+    static const u8 meleeOrder[] = { InvItemId_KitchenKnife, InvItemId_SteelPipe, InvItemId_Hammer, InvItemId_Axe,
+                                     InvItemId_Chainsaw, InvItemId_Katana, InvItemId_RockDrill };
+    const u8* order = guns ? gunOrder : meleeOrder;
+    const s32 n     = guns ? (s32)sizeof(gunOrder) : (s32)sizeof(meleeOrder);
+    s32       cur   = -1, i, k;
+
+    for (i = 0; i < n; i++)
+        if (order[i] == g_SavegamePtr->equippedWeapon) { cur = i; break; }
+    for (k = 1; k <= n; k++)
+    {
+        const u8 id = order[(cur + k + n) % n];
+
+        if (id != g_SavegamePtr->equippedWeapon && Pc_FindItemSlot(id) != NO_VALUE)
+            return id;
+    }
+    return 0;
+}
+
+/* NULL when the switch is under way, else why not, for the console. */
+const char* Pc_NextWeaponRequest(int guns)
+{
+    u8 id;
+
+    if (g_SavegamePtr == NULL || g_GameWork.gameState != GameState_InGame ||
+        g_SysWork.sysState != SysState_Gameplay || g_Player_DisableControl)
+        return "not now";
+    if (s_nwPhase != NW_IDLE)
+        return NULL;
+    id = Pc_NextWeaponOfKind(guns);
+    if (id == 0)
+        return guns ? "no other gun" : "no other melee weapon";
+    s_nwTarget = id;
+    s_nwPhase  = NW_LOWER;
+    s_nwFrames = 0;
+    return NULL;
+}
+
+/* Run from Pc_ExtraActionsUpdate, ahead of the player's own input read. */
+static void Pc_NextWeaponUpdate(void)
+{
+    const u16 aimBtn = g_GameWorkPtr->config.controllerConfig.aim;
+
+    if (s_nwPhase == NW_IDLE)
+        return;
+    if (g_SavegamePtr == NULL || g_GameWork.gameState != GameState_InGame ||
+        g_SysWork.sysState != SysState_Gameplay || g_Player_DisableControl)
+    {
+        s_nwPhase = NW_IDLE;
+        return;
+    }
+    if (s_nwPhase == NW_LOWER)
+    {
+        if (Pc_ActionSafe())
+        {
+            const s32 slot = Pc_FindItemSlot(s_nwTarget);
+            const int held = (g_Controller0->heldBtnFlags & aimBtn) != 0;
+
+            if (slot != NO_VALUE)
+                Pc_EquipWeapon(s_nwTarget, slot);
+            /* Aim already held brings it up by itself. */
+            s_nwPhase  = (slot != NO_VALUE && !held) ? NW_SHOW : NW_IDLE;
+            s_nwFrames = 0;
+            return;
+        }
+        /* A swing, a shot or a reload finishes first; an aim is let go of. */
+        g_Controller0->heldBtnFlags    &= ~aimBtn;
+        g_Controller0->clickedBtnFlags &= ~aimBtn;
+        if (++s_nwFrames > NW_LOWER_MAX)
+            s_nwPhase = NW_IDLE;
+        return;
+    }
+    if (++s_nwFrames > NW_SHOW_LEN)
+    {
+        s_nwPhase = NW_IDLE;
+        return;
+    }
+    if (s_nwFrames == 1)
+        g_Controller0->clickedBtnFlags |= aimBtn;
+    g_Controller0->heldBtnFlags |= aimBtn;
+}
+
+/* Direct-number and scroll controls share the port's native equip routine. */
+static const u8 s_quickWeaponOrder[] = {
+    InvItemId_KitchenKnife, InvItemId_SteelPipe, InvItemId_Handgun,
+    InvItemId_Shotgun, InvItemId_HuntingRifle, InvItemId_Hammer,
+    InvItemId_Axe, InvItemId_Chainsaw, InvItemId_Katana,
+    InvItemId_RockDrill, InvItemId_HyperBlaster
+};
+
+extern int g_PcQuickOptionsActive;
+/* SDL event watch retains wheel events even when the window grabs the mouse. */
+static SDL_atomic_t s_quickWheel = {0};
+static int SDLCALL Pc_QuickWeaponWheelWatch(void* userdata, SDL_Event* event)
+{
+    int delta;
+    (void)userdata;
+    if (event->type != SDL_MOUSEWHEEL) return 1;
+    delta = event->wheel.y;
+    if (event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) delta = -delta;
+    if (delta) SDL_AtomicAdd(&s_quickWheel, delta);
+    return 1;
+}
+
+static void Pc_QuickWeaponInputUpdate(void)
+{
+    static const SDL_Scancode keys[] = {
+        SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3,
+        SDL_SCANCODE_4, SDL_SCANCODE_5, SDL_SCANCODE_6,
+        SDL_SCANCODE_7, SDL_SCANCODE_8, SDL_SCANCODE_9,
+        SDL_SCANCODE_0, SDL_SCANCODE_MINUS
+    };
+    static unsigned char prev[11];
+    static int watchRegistered;
+    const unsigned char *keyboard = SDL_GetKeyboardState(NULL);
+    int target = -1, delta, i, j;
+    if (!watchRegistered) {
+        SDL_AddEventWatch(Pc_QuickWeaponWheelWatch, NULL);
+        watchRegistered = 1;
+    }
+    /* Consume changes even if a menu is open to prevent deferred switching. */
+    delta = SDL_AtomicSet(&s_quickWheel, 0);
+    for (i = 0; i < 11; ++i) {
+        int down = keyboard && keyboard[keys[i]];
+        if (down && !prev[i]) target = i;
+        prev[i] = (unsigned char)(down != 0);
+    }
+    if (!g_PcQuickWeaponsEnabled || !g_SavegamePtr || !Pc_ActionSafe() ||
+        Pc_ConsoleIsOpen() || g_PcQuickOptionsActive) return;
+    /* The keyframe viewer's - / + cycle the play-as character. */
+    if (target == 10 && g_DebugAnimKfView) target = -1;
+    if (target >= 0) {
+        s32 slot = Pc_FindItemSlot(s_quickWeaponOrder[target]);
+        if (slot != NO_VALUE && g_SavegamePtr->equippedWeapon != s_quickWeaponOrder[target])
+            Pc_EquipWeapon(s_quickWeaponOrder[target], slot);
+    } else if (delta != 0) {
+        int steps = delta > 0 ? delta : -delta;
+        int direction = delta > 0 ? -1 : 1;
+        u8 current = g_SavegamePtr->equippedWeapon;
+        if (steps > 11) steps = 11;
+        for (j = 0; j < steps; ++j) {
+            int index = -1, k;
+            for (i = 0; i < 11; ++i)
+                if (s_quickWeaponOrder[i] == current) { index = i; break; }
+            if (index < 0) index = direction > 0 ? -1 : 0;
+            for (k = 1; k <= 11; ++k) {
+                int next = (index + direction * k + 22) % 11;
+                if (Pc_FindItemSlot(s_quickWeaponOrder[next]) != NO_VALUE) {
+                    current = s_quickWeaponOrder[next]; break;
+                }
+            }
+        }
+        if (current != g_SavegamePtr->equippedWeapon) {
+            s32 slot = Pc_FindItemSlot(current);
+            if (slot != NO_VALUE) Pc_EquipWeapon(current, slot);
+        }
+    }
+}
+
 /* Quantity in the first slot holding this id, 0 if absent.
  *
  * Pc_FindItemSlot matches on id_0 alone, which is right for weapons (a knife
@@ -396,7 +596,30 @@ void Pc_QuickHeal(void)
         else if (drink != NO_VALUE) chosen = InvItemId_HealthDrink;
         else if (amp   != NO_VALUE) chosen = InvItemId_Ampoule;
     }
-    if (chosen == InvItemId_Empty) return; /* nothing owned */
+    /* Nothing owned. This compared a u8 against the enum constant: chosen holds
+     * (u8)InvItemId_Empty = 255 while InvItemId_Empty itself is NO_VALUE (-1),
+     * so the test never matched. Player_ItemRemove(255) then found the first
+     * EMPTY slot (id 255), "removed" one from its count (0 wrapping to 255 and
+     * counting down), reported success, and Harry healed off nothing -- as
+     * often as the key was pressed, with the toast falling through to
+     * "Ampoule". Only the three healing items may ever be spent here. */
+    if (chosen != InvItemId_HealthDrink && chosen != InvItemId_FirstAidKit && chosen != InvItemId_Ampoule)
+        return;
+
+    /* [QUICKHEAL] One line per use: which slot paid for it and the whole live
+     * inventory. A heal "with no healing items" (2026-09-17, a New Game warped
+     * straight to map1_s05) could not be traced from the code: this path only
+     * spends an item the game's own Player_ItemRemove finds in a live slot. */
+    {
+        char inv[256];
+        int  n = 0, i;
+        for (i = 0; i < g_SavegamePtr->inventorySlotCount && i < INV_ITEM_COUNT_MAX && n < (int)sizeof(inv) - 12; i++)
+            n += snprintf(inv + n, sizeof(inv) - (size_t)n, " %d:%d", (int)g_SavegamePtr->items[i].id_0,
+                          (int)g_SavegamePtr->items[i].count_1);
+        inv[n] = '\0';
+        SH_DBG("[QUICKHEAL] hp=%d chose item %d (slot %d) | slots=%d:%s", (int)hp, (int)chosen,
+               (int)Pc_FindItemSlot(chosen), (int)g_SavegamePtr->inventorySlotCount, inv);
+    }
 
     /* Spend the item FIRST, through the game's own removal, and heal only if it
      * really came out of the inventory. Healing before removing is how a ghost
@@ -584,15 +807,19 @@ void Pc_ExtraActionsUpdate(void)
 
     g_PcInputFrame++; /* frame identity for the edge caches — see g_PcInputFrame */
 
-    if (s_padCycle[0] == -2) {
+    Pc_NextWeaponUpdate();
+
+    static int          s_actGen = -1;
+    if (s_padCycle[0] == -2 || s_actGen != g_PcBindsGen) {
         const ControlScheme* sc[2];
+        s_actGen = g_PcBindsGen;
         int i;
         sc[0] = &g_PcConfig.classic;
         sc[1] = &g_PcConfig.altcam;
         for (i = 0; i < 2; i++) {
-            s_kbCycle[i]  = SDL_GetScancodeFromName(sc[i]->keyCycleWeapons);
-            s_kbHeal[i]   = SDL_GetScancodeFromName(sc[i]->keyQuickHeal);
-            s_kbQt[i]     = SDL_GetScancodeFromName(sc[i]->keyQuickTurn);
+            s_kbCycle[i]  = (SDL_Scancode)BindInput_Code(sc[i]->keyCycleWeapons);
+            s_kbHeal[i]   = (SDL_Scancode)BindInput_Code(sc[i]->keyQuickHeal);
+            s_kbQt[i]     = (SDL_Scancode)BindInput_Code(sc[i]->keyQuickTurn);
             s_padCycle[i] = (sc[i]->padCycleWeapons[0] != '\0') ? (int)PsyX_LookupGameControllerMapping(sc[i]->padCycleWeapons, SDL_CONTROLLER_BUTTON_INVALID) : SDL_CONTROLLER_BUTTON_INVALID;
             s_padHeal[i]  = (sc[i]->padQuickHeal[0]    != '\0') ? (int)PsyX_LookupGameControllerMapping(sc[i]->padQuickHeal, SDL_CONTROLLER_BUTTON_INVALID)    : SDL_CONTROLLER_BUTTON_INVALID;
             s_padQt[i]    = (sc[i]->padQuickTurn[0]    != '\0') ? (int)PsyX_LookupGameControllerMapping(sc[i]->padQuickTurn, SDL_CONTROLLER_BUTTON_INVALID)    : SDL_CONTROLLER_BUTTON_INVALID;
@@ -626,6 +853,16 @@ void Pc_ExtraActionsUpdate(void)
         s_reloadLatchT    = 0;
     }
 
+    /* Typing in the console presses these keys too: the quick-heal letter fired
+     * mid-command. Pc_ConsoleIsOpen also covers the apply window after Enter,
+     * when input is briefly unfrozen but the panel is still up. */
+    Pc_QuickWeaponInputUpdate();
+    if (Pc_ConsoleIsOpen())
+    {
+        g_PcQuickTurnRequest = 0;
+        g_PcReloadRequest    = 0;
+        return;
+    }
     if (!Pc_ActionSafe())
     {
         g_PcQuickTurnRequest = 0; /* not safe gameplay -> drop any pending turn */
@@ -654,19 +891,21 @@ void Pc_RearLookUpdate(void)
     const Uint8*        keys;
     int                 sch, held;
 
-    if (s_pad[0] == -2) {
+    static int          s_rlGen = -1;
+    if (s_pad[0] == -2 || s_rlGen != g_PcBindsGen) {
         const ControlScheme* sc[2];
         int i;
+        s_rlGen = g_PcBindsGen;
         sc[0] = &g_PcConfig.classic;
         sc[1] = &g_PcConfig.altcam;
         for (i = 0; i < 2; i++) {
-            s_kb[i]  = SDL_GetScancodeFromName(sc[i]->keyRearLook);
+            s_kb[i]  = (SDL_Scancode)BindInput_Code(sc[i]->keyRearLook);
             s_pad[i] = (sc[i]->padRearLook[0] != '\0') ? (int)PsyX_LookupGameControllerMapping(sc[i]->padRearLook, SDL_CONTROLLER_BUTTON_INVALID) : SDL_CONTROLLER_BUTTON_INVALID;
         }
     }
     sch  = g_DebugThirdPersonCam ? 1 : 0;
     keys = SDL_GetKeyboardState(NULL);
-    held = ((keys && s_kb[sch] != SDL_SCANCODE_UNKNOWN && keys[s_kb[sch]]) ||
+    held = ((keys && BindInput_CodeHeld((int)s_kb[sch])) ||
             (s_pad[sch] >= 0 && PsyX_RawControllerButtonHeld(s_pad[sch])));
 
     /* TPS/OTS only (not FPS, not classic), gameplay only; cleared otherwise so it
@@ -674,7 +913,7 @@ void Pc_RearLookUpdate(void)
     g_PcRearLookActive = (held && g_DebugThirdPersonCam && !g_PcFpsCam &&
                           g_GameWork.gameState == GameState_InGame &&
                           g_SysWork.sysState   == SysState_Gameplay &&
-                          !g_PcConsoleInputActive && !g_PcQuickOptionsActive) ? 1 : 0;
+                          !Pc_ConsoleIsOpen() && !g_PcQuickOptionsActive) ? 1 : 0;
 }
 
 /* OTS/TPS free-aim aim assist.
@@ -744,6 +983,7 @@ s32 Pc_AimAssistFind(const VECTOR3* camPos, const VECTOR3* camFwd, s32 aimRange,
             continue;
 
         radius = npc->collision.cylinder.field_2;
+        radius = (s32)(((s64)radius * Pc_Pick_CollScale(npc)) >> 12); /* console SCALE */
         if (radius <= 0)
             continue;
 
@@ -770,6 +1010,11 @@ s32 Pc_AimAssistFind(const VECTOR3* camPos, const VECTOR3* camFwd, s32 aimRange,
          * hits while manual free-aim only hit near the neck). */
         yA = npc->position.vy + npc->collision.box.top;
         yB = npc->position.vy + npc->collision.box.height;
+        {
+            q19_12 cs = Pc_Pick_CollScale(npc); /* console SCALE */
+            yA = Pc_Pick_ScaleAbout(npc->position.vy, yA, cs);
+            yB = Pc_Pick_ScaleAbout(npc->position.vy, yB, cs);
+        }
         yLo = (yA < yB) ? yA : yB;
         yHi = (yA < yB) ? yB : yA;
         bodyH  = yHi - yLo;

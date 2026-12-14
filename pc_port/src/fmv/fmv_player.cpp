@@ -16,8 +16,10 @@
 #include "mdec.h"
 #include "str_demux.h"
 #include "sh_log.h"
+#include "pc_audio_config.h"
 
 #include <PsyX/PsyX_public.h>
+#include <PsyX/PsyX_audio.h>
 #include <PsyX/PsyX_render.h>
 #include <PsyX/PsyX_globals.h> /* g_windowWidth/Height = the scene-target size */
 #include <PsyX/util/timer.h>
@@ -26,6 +28,7 @@
 
 #include <psx/libgpu.h>
 #include <psx/libetc.h>
+#include <psyq/libspu.h>
 
 #include <jpeglib.h>
 #include <SDL.h>
@@ -34,10 +37,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <vector>
 
 extern "C" const char* PcPort_GetGameDataPath(void);
 extern "C" const char* PcPort_GetGameDiscPath(void);
 extern "C" unsigned int PcPort_FileTableStartSector(int fileIdx);
+extern "C" float g_PcXaVolume;
+extern "C" void SsSetSerialAttr(char s_num, char attr, char mode);
 
 /* FMV diagnostics need to survive the brief tick=23 MovieIntro state — if
  * the game exits before the next stdout flush, plain printf output never
@@ -301,6 +307,7 @@ static void RestoreGLState(const FmvGLState* s)
     if (s->blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
     if (s->scissor_test) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
     glViewport(s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3]);
+    GR_InvalidateViewScissorCache();
     glClearColor(s->clear_color[0], s->clear_color[1], s->clear_color[2], s->clear_color[3]);
     glActiveTexture(s->active_texture);
     glBindTexture(GL_TEXTURE_2D, s->bound_texture);
@@ -426,6 +433,14 @@ static void DrawVideoFrameEx(const unsigned char* pixels, int image_w, int image
      * showed only the stale black backbuffer — FMVs went dark exactly when the
      * borderless resolution was below the desktop's. GR_SwapWindow also picks
      * the right swap call for the backend (ANGLE never goes through SDL). */
+    /* The look filter, tonemap and image adjustments are applied to a finished
+     * frame on its way to GR_SwapWindow in PsyX_EndScene. A movie frame takes
+     * this way out instead, and went to the screen without them. */
+    {
+        extern void GR_PostProcess(void);
+
+        GR_PostProcess();
+    }
     GR_SwapWindow();
 }
 
@@ -716,11 +731,14 @@ static const int16_t s_fmvXaFilterNeg[16] = {0,  0, -52, -55, -60, 0, 0, 0, 0, 0
 
 typedef struct {
     SDL_AudioDeviceID dev;
+    int               useSpu;
     int               sampleRate;
     int               isStereo;
     int               isOpen;
+    int               openFailed;
     int32_t           lastSamples[2][2]; /* [channel][prev0=newer, prev1=older] */
     int               sectorsDecoded;
+    int               holdPaused;        /* device stays paused until the first frame is shown */
 } FmvAudioState;
 
 static FmvAudioState s_fmvAudio;
@@ -851,6 +869,181 @@ static void FmvApplyVolume(void* buf, int bytes, SDL_AudioFormat fmt)
     }
 }
 
+/* When the software SPU owns the audio device in WASAPI exclusive mode (or if
+ * opening a secondary SDL device fails while the software SPU is active), route
+ * FMV audio through the SPU's CD/XA path so both the movie audio and any
+ * background SEQ BGM mix cleanly through the single exclusive stream. */
+static int FmvShouldPreferSpuAudio(void)
+{
+    if (!PcAudioConfig_UsesSoftwareSpu())
+        return 0;
+    PsyXAudioStatus status{};
+    PsyX_AudioGetStatus(&status);
+    return (status.state == PSYX_AUDIO_STATE_RUNNING &&
+            status.active_mode == PSYX_AUDIO_MODE_EXCLUSIVE_EVENT) ? 1 : 0;
+}
+
+static void FmvSpuAudio_Begin(int startPaused)
+{
+    PsyX_AudioResetXa();
+    PsyX_AudioSetXaMasterGain(1.0); /* FmvApplyVolume already applied FMV gain */
+    SpuSetCommonCDVolume(0x7F00, 0x7F00);
+    PsyX_AudioSetXaPaused(startPaused ? 1 : 0);
+    SsSetSerialAttr(0, 0, 1);
+}
+
+static void FmvSpuAudio_SetPaused(int paused)
+{
+    PsyX_AudioSetXaPaused(paused ? 1 : 0);
+}
+
+static void FmvSpuAudio_End(void)
+{
+    PsyX_AudioSetXaPaused(0);
+    PsyX_AudioResetXa();
+    PsyX_AudioSetXaMasterGain((double)g_PcXaVolume);
+    SsSetSerialAttr(0, 0, 0);
+}
+
+static void FmvDownmixWeights(int channels, int c, float* outL, float* outR)
+{
+    if (c == 0)
+    {
+        *outL = 0.7f;
+        *outR = 0.0f;
+    }
+    else if (c == 1)
+    {
+        *outL = 0.0f;
+        *outR = 0.7f;
+    }
+    else if (channels == 4)
+    {
+        /* Quad layout (FL, FR, BL, BR): no center or LFE channel. */
+        *outL = (c == 2) ? 0.5f : 0.0f;
+        *outR = (c == 3) ? 0.5f : 0.0f;
+    }
+    else if (c == 2)
+    {
+        *outL = 0.5f;
+        *outR = 0.5f;
+    }
+    else if (channels == 5)
+    {
+        /* 5.0 layout (FL, FR, C, BL, BR): no LFE channel. */
+        *outL = (c == 3) ? 0.5f : 0.0f;
+        *outR = (c == 4) ? 0.5f : 0.0f;
+    }
+    else if (c == 3)
+    {
+        /* 5.1+ layouts place LFE at index 3; omit so bass boosts cannot clip the stereo mix. */
+        *outL = 0.0f;
+        *outR = 0.0f;
+    }
+    else if ((c & 1) == 0)
+    {
+        *outL = 0.5f;
+        *outR = 0.0f;
+    }
+    else
+    {
+        *outL = 0.0f;
+        *outR = 0.5f;
+    }
+}
+
+static void FmvSpuAudio_Push(const void* buf, int bytes, SDL_AudioFormat fmt,
+                             int sampleRate, int channels)
+{
+    if (!buf || bytes <= 0 || sampleRate < 8000 || sampleRate > 192000 || channels <= 0)
+        return;
+
+    if (fmt == AUDIO_S16LSB && (channels == 1 || channels == 2))
+    {
+        const uint32_t frames = (uint32_t)(bytes / (channels * (int)sizeof(int16_t)));
+        if (frames > 0)
+            PsyX_AudioPushXaFrames((const int16_t*)buf, frames,
+                                   (uint32_t)sampleRate, (uint32_t)channels);
+        return;
+    }
+
+    const int outCh = (channels == 1) ? 1 : 2;
+    const int sampleBytes = (fmt == AUDIO_F32LSB) ? 4 : (fmt == AUDIO_U8) ? 1 : 2;
+    const int frameBytes = sampleBytes * channels;
+    if (frameBytes <= 0)
+        return;
+    const int frames = bytes / frameBytes;
+    if (frames <= 0)
+        return;
+
+    thread_local std::vector<int16_t> s_spuScratch;
+    s_spuScratch.resize((size_t)frames * (size_t)outCh);
+
+    /* Normalize 3+ channel downmix weights so full-scale in-phase channels
+     * (e.g. 5.1 FL+C+RL = 0.7+0.5+0.5 = 1.7) cannot clip before clamping. */
+    float invWeightL = 1.0f;
+    float invWeightR = 1.0f;
+    if (channels > 2)
+    {
+        float wL = 0.0f;
+        float wR = 0.0f;
+        for (int c = 0; c < channels; ++c)
+        {
+            float cL = 0.0f, cR = 0.0f;
+            FmvDownmixWeights(channels, c, &cL, &cR);
+            wL += cL;
+            wR += cR;
+        }
+        if (wL > 1.0f) invWeightL = 1.0f / wL;
+        if (wR > 1.0f) invWeightR = 1.0f / wR;
+    }
+
+    for (int f = 0; f < frames; ++f)
+    {
+        float chL = 0.0f;
+        float chR = 0.0f;
+        for (int c = 0; c < channels; ++c)
+        {
+            const int idx = f * channels + c;
+            float s = 0.0f;
+            if (fmt == AUDIO_S16LSB)
+                s = (float)((const int16_t*)buf)[idx];
+            else if (fmt == AUDIO_U8)
+                s = ((float)((const uint8_t*)buf)[idx] - 128.0f) * 256.0f;
+            else if (fmt == AUDIO_F32LSB)
+                s = ((const float*)buf)[idx] * 32767.0f;
+
+            if (channels == 1)
+            {
+                chL = s;
+            }
+            else if (channels == 2)
+            {
+                if (c == 0) chL = s; else chR = s;
+            }
+            else
+            {
+                float cL = 0.0f, cR = 0.0f;
+                FmvDownmixWeights(channels, c, &cL, &cR);
+                chL += s * cL;
+                chR += s * cR;
+            }
+        }
+        if (outCh == 1)
+        {
+            s_spuScratch[(size_t)f] = FmvClampS16((int32_t)chL);
+        }
+        else
+        {
+            s_spuScratch[(size_t)f * 2u + 0u] = FmvClampS16((int32_t)(chL * invWeightL));
+            s_spuScratch[(size_t)f * 2u + 1u] = FmvClampS16((int32_t)(chR * invWeightR));
+        }
+    }
+
+    PsyX_AudioPushXaFrames(s_spuScratch.data(), (uint32_t)frames,
+                           (uint32_t)sampleRate, (uint32_t)outCh);
+}
+
 /* str_demux audio sector callback. Lazily opens an SDL audio device on
  * the first sector (using its subheader to learn rate/channels), then
  * decodes and queues PCM. Must be C-linkage so it can be assigned to
@@ -861,45 +1054,68 @@ static void FmvAudio_OnSector(const uint8_t* sector, void* user)
     FmvAudioState* st = (FmvAudioState*)user;
 
     if (!st->isOpen) {
+        if (st->openFailed)
+            return;
         uint8_t coding     = sector[3];
         int     isStereo   = coding & 1;
         int     srCode     = (coding >> 2) & 3;
         int     sampleRate = (srCode == 0) ? 37800 : 18900;
 
-        if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)) {
-            if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
-                printf("[FMV] SDL audio init failed: %s\n", SDL_GetError());
-                return;
+        if (!FmvShouldPreferSpuAudio()) {
+            if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)) {
+                if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
+                    printf("[FMV] SDL audio init failed: %s\n", SDL_GetError());
+                }
+            }
+            if (SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) {
+                SDL_AudioSpec want, got;
+                SDL_memset(&want, 0, sizeof(want));
+                want.freq     = sampleRate;
+                want.format   = AUDIO_S16LSB;
+                want.channels = (Uint8)(isStereo ? 2 : 1);
+                want.samples  = 4096;
+
+                st->dev = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
+                if (st->dev != 0) {
+                    st->sampleRate = got.freq;
+                    st->isStereo   = (got.channels == 2);
+                    st->isOpen     = 1;
+                    SDL_PauseAudioDevice(st->dev, st->holdPaused ? 1 : 0);
+                    printf("[FMV] XA audio opened: %d Hz %s (coding=0x%02X)\n",
+                           sampleRate, isStereo ? "stereo" : "mono", coding);
+                } else {
+                    printf("[FMV] SDL_OpenAudioDevice failed: %s\n", SDL_GetError());
+                }
             }
         }
 
-        SDL_AudioSpec want, got;
-        SDL_memset(&want, 0, sizeof(want));
-        want.freq     = sampleRate;
-        want.format   = AUDIO_S16LSB;
-        want.channels = (Uint8)(isStereo ? 2 : 1);
-        want.samples  = 4096;
-
-        st->dev = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
-        if (st->dev == 0) {
-            printf("[FMV] SDL_OpenAudioDevice failed: %s\n", SDL_GetError());
+        if (!st->isOpen && PcAudioConfig_UsesSoftwareSpu()) {
+            st->useSpu     = 1;
+            st->sampleRate = sampleRate;
+            st->isStereo   = isStereo;
+            st->isOpen     = 1;
+            FmvSpuAudio_Begin(st->holdPaused);
+            printf("[FMV] XA audio routed via software SPU: %d Hz %s (coding=0x%02X)\n",
+                   sampleRate, isStereo ? "stereo" : "mono", coding);
+        }
+        if (!st->isOpen) {
+            st->openFailed = 1;
             return;
         }
-        st->sampleRate = got.freq;
-        st->isStereo   = (got.channels == 2);
-        st->isOpen     = 1;
-        SDL_PauseAudioDevice(st->dev, 0);
-        printf("[FMV] XA audio opened: %d Hz %s (coding=0x%02X)\n",
-               sampleRate, isStereo ? "stereo" : "mono", coding);
     }
 
-    if (st->dev == 0) return;
+    if (st->dev == 0 && !st->useSpu) return;
 
     int16_t pcm[FMV_XA_SAMPLES_PER_SECTOR];
     int     n = FmvDecodeXaSector(sector, pcm);
     if (n > 0) {
         FmvApplyVolume(pcm, n * (int)sizeof(int16_t), AUDIO_S16LSB);
-        SDL_QueueAudio(st->dev, pcm, (Uint32)(n * (int)sizeof(int16_t)));
+        if (st->useSpu) {
+            FmvSpuAudio_Push(pcm, n * (int)sizeof(int16_t), AUDIO_S16LSB,
+                             st->sampleRate, st->isStereo ? 2 : 1);
+        } else {
+            SDL_QueueAudio(st->dev, pcm, (Uint32)(n * (int)sizeof(int16_t)));
+        }
         st->sectorsDecoded++;
     }
 }
@@ -912,6 +1128,7 @@ static void FmvAudio_OnSector(const uint8_t* sector, void* user)
  * silent and the log says how to re-encode. */
 typedef struct {
     SDL_AudioDeviceID dev;
+    int               useSpu;
     SDL_AudioSpec     spec;
     int               convertFrom; /* 0 = none, else source bits (24/32 int PCM) */
 } FmvAviAudio;
@@ -922,13 +1139,6 @@ static int OpenFmvAudio(const ReadAVI::stream_format_auds_t* fmt, FmvAviAudio* o
 
     if (fmt->samples_per_second == 0 || fmt->channels == 0)
         return -1; /* no audio stream */
-
-    if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)) {
-        if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
-            printf("[FMV] Failed to init SDL audio: %s\n", SDL_GetError());
-            return -1;
-        }
-    }
 
     SDL_AudioSpec want;
     SDL_memset(&want, 0, sizeof(want));
@@ -953,9 +1163,31 @@ static int OpenFmvAudio(const ReadAVI::stream_format_auds_t* fmt, FmvAviAudio* o
         return -1;
     }
 
-    out->dev = SDL_OpenAudioDevice(NULL, 0, &want, &out->spec, 0);
+    if (!FmvShouldPreferSpuAudio()) {
+        if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)) {
+            if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
+                printf("[FMV] Failed to init SDL audio: %s\n", SDL_GetError());
+            }
+        }
+        if (SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) {
+            out->dev = SDL_OpenAudioDevice(NULL, 0, &want, &out->spec, 0);
+            if (out->dev == 0) {
+                printf("[FMV] Failed to open audio device: %s\n", SDL_GetError());
+            }
+        }
+    }
+
     if (out->dev == 0) {
-        printf("[FMV] Failed to open audio device: %s\n", SDL_GetError());
+        if (PcAudioConfig_UsesSoftwareSpu()) {
+            out->useSpu = 1;
+            out->spec = want;
+            FmvSpuAudio_Begin(0);
+            printf("[FMV] Audio routed via software SPU: %d Hz, %d ch, %d bit %s%s\n",
+                   fmt->samples_per_second, fmt->channels, fmt->bits_per_sample,
+                   (fmt->format == 3) ? "float" : "PCM",
+                   out->convertFrom ? " (repacked to 16-bit)" : "");
+            return 0;
+        }
         return -1;
     }
 
@@ -1084,11 +1316,51 @@ static int PlayFromBin(int table_idx, int max_frames)
     static uint16_t bs[STR_FRAME_BS_MAX_HALFWORDS];
     mdec_ctx_t ctx;
     int ctx_initialized = 0;
-    uint8_t* rgb = NULL;
-    int rgb_w = 0, rgb_h = 0;
 
     str_frame_info_t info;
     size_t bs_halfwords = 0;
+
+    /* Decoded frames are kept a few ahead of the presentation clock. The
+     * STR interleaves its XA sectors with the video, so demuxing ahead is
+     * what fills the SDL queue ahead: with one sector per 1/15 s tick the
+     * queue sat at 0-1 sectors while the device pulled 4096-sample
+     * callbacks, and every movie opened with underrun crackle. The device
+     * is held paused until the first frame is shown so audio time zero
+     * still lines up with video time zero. */
+    enum { FMV_PREROLL_FRAMES = 4 };
+    struct FmvFrameSlot { uint8_t* rgb; int w; int h; };
+    FmvFrameSlot ring[FMV_PREROLL_FRAMES] = {};
+    int ringHead = 0, ringCount = 0, eof = 0;
+    s_fmvAudio.holdPaused = 1;
+
+    auto demuxOne = [&]() -> int {
+        if (eof || ringCount >= FMV_PREROLL_FRAMES) return 0;
+        int r = str_read_frame(&stream, bs, &info, &bs_halfwords);
+        if (r <= 0) { eof = 1; return 0; } /* EOF or demux error */
+
+        FmvFrameSlot& slot = ring[(ringHead + ringCount) % FMV_PREROLL_FRAMES];
+        if (slot.w != info.width || slot.h != info.height) {
+            ::free(slot.rgb);
+            slot.rgb = (uint8_t*)calloc((size_t)info.width * info.height * 3u, 1);
+            slot.w = info.width;
+            slot.h = info.height;
+        }
+        if (!ctx_initialized) {
+            mdec_init(&ctx, info.width, info.height);
+            ctx_initialized = 1;
+        }
+        if (!slot.rgb) { eof = 1; return 0; }
+
+        int mb = mdec_decode_frame(&ctx, (const uint8_t*)bs, bs_halfwords * 2u, slot.rgb);
+        if (mb < 0) {
+            /* Decode failure — emit a blank frame so timing still ticks. */
+            memset(slot.rgb, 0, (size_t)info.width * info.height * 3u);
+        }
+        ringCount++;
+        return 1;
+    };
+
+    while (demuxOne()) {}
 
     timerCtx_t fmvTimer;
     Util_InitHPCTimer(&fmvTimer);
@@ -1132,41 +1404,29 @@ static int PlayFromBin(int table_idx, int max_frames)
             continue;
         }
 
-        int r = str_read_frame(&stream, bs, &info, &bs_halfwords);
-        if (r <= 0) break; /* EOF or demux error */
+        if (ringCount == 0 && !demuxOne()) break; /* EOF or demux error */
 
         if (max_frames > 0 && done_frames >= max_frames) break;
 
-        /* (Re)allocate RGB buffer if dimensions changed (shouldn't for a
-         * single FMV, but cheap to be defensive). */
-        if (info.width != rgb_w || info.height != rgb_h) {
-            ::free(rgb);
-            rgb = (uint8_t*)calloc((size_t)info.width * info.height * 3u, 1);
-            rgb_w = info.width;
-            rgb_h = info.height;
-            if (!ctx_initialized) {
-                mdec_init(&ctx, info.width, info.height);
-                ctx_initialized = 1;
-            }
-        }
-        if (!rgb) break;
-
-        int mb = mdec_decode_frame(&ctx,
-                                   (const uint8_t*)bs,
-                                   bs_halfwords * 2u,
-                                   rgb);
-        if (mb < 0) {
-            /* Decode failure — emit a blank frame so timing still ticks. */
-            memset(rgb, 0, (size_t)info.width * info.height * 3u);
-        }
+        FmvFrameSlot& slot = ring[ringHead];
+        ringHead = (ringHead + 1) % FMV_PREROLL_FRAMES;
+        ringCount--;
 
         /* Move into the persistent decode buffer for DrawVideoFrame, then
          * blit. We copy because s_decodeBuffer is what DrawVideoFrame
          * uploads to GL — keeping that contract stable. */
-        size_t bytes = (size_t)info.width * info.height * 3u;
+        size_t bytes = (size_t)slot.w * slot.h * 3u;
         if (EnsureDecodeBuffer(bytes) == 0) {
-            memcpy(s_decodeBuffer, rgb, bytes);
-            DrawVideoFrame(info.width, info.height);
+            memcpy(s_decodeBuffer, slot.rgb, bytes);
+            DrawVideoFrame(slot.w, slot.h);
+        }
+
+        if (done_frames == 0) {
+            s_fmvAudio.holdPaused = 0;
+            if (s_fmvAudio.useSpu)
+                FmvSpuAudio_SetPaused(0);
+            else if (s_fmvAudio.dev)
+                SDL_PauseAudioDevice(s_fmvAudio.dev, 0);
         }
 
         /* PSX STR videos target 15fps (every other NTSC frame). */
@@ -1174,9 +1434,27 @@ static int PlayFromBin(int table_idx, int max_frames)
         done_frames++;
 
         if (want_quit) break;
+
+        demuxOne();
     }
 
-    ::free(rgb);
+    /* PSX movie_main cuts the CD audio when the movie ends (SsSetSerialVol
+     * 0), so the queued tail is dropped rather than left to bleed into the
+     * next scene. Closing also matters on its own: SDL2 caps open devices at
+     * 16, and leaving one open per movie made later movies open silent. */
+    if (s_fmvAudio.useSpu) {
+        FmvSpuAudio_End();
+        s_fmvAudio.useSpu = 0;
+        s_fmvAudio.isOpen = 0;
+    } else if (s_fmvAudio.dev) {
+        SDL_PauseAudioDevice(s_fmvAudio.dev, 1);
+        SDL_ClearQueuedAudio(s_fmvAudio.dev);
+        SDL_CloseAudioDevice(s_fmvAudio.dev);
+        s_fmvAudio.dev    = 0;
+        s_fmvAudio.isOpen = 0;
+    }
+    for (int i = 0; i < FMV_PREROLL_FRAMES; i++)
+        ::free(ring[i].rgb);
     fclose(bin);
 
     /* Wait for skip keys to release before returning so the still-held key
@@ -1441,7 +1719,8 @@ static void FfmpegReportInstalled(void)
            "[FMV] DLLs next to the game exe yourself (LGPL shared builds: github.com/BtbN/FFmpeg-Builds).\n");
 #else
     printf("[FMV]   Debian/Ubuntu: sudo apt install ffmpeg\n");
-    printf("[FMV]   Fedora:        sudo dnf install ffmpeg-free\n");
+    /* ffmpeg-free has no HEVC decoder, so it quietly fails the most common movie mods. */
+    printf("[FMV]   Fedora:        sudo dnf install ffmpeg  (RPM Fusion; ffmpeg-free lacks H.265)\n");
     printf("[FMV]   Arch:          sudo pacman -S ffmpeg\n");
     printf("[FMV]   macOS:         brew install ffmpeg\n");
 #endif
@@ -1683,6 +1962,7 @@ typedef struct {
     AVCodecContext*   actx;
     SwrContext*       swr;
     SDL_AudioDeviceID audioDev;
+    int               useSpuAudio;
     int               vs, as, ach;
     struct SwsContext* sws;
     int               swsW, swsH, swsFmt;
@@ -1873,7 +2153,10 @@ static void FmvWorkerQueueAudio(FmvDecodeCtx* dc, AVFrame* frm)
         if (n > 0) {
             int bytes = n * dc->ach * (int)sizeof(int16_t);
             FmvApplyVolume(dc->audioBuf, bytes, AUDIO_S16LSB);
-            SDL_QueueAudio(dc->audioDev, dc->audioBuf, (Uint32)bytes);
+            if (dc->useSpuAudio)
+                FmvSpuAudio_Push(dc->audioBuf, bytes, AUDIO_S16LSB, dc->aSampleRate, dc->ach);
+            else
+                SDL_QueueAudio(dc->audioDev, dc->audioBuf, (Uint32)bytes);
         }
     }
 }
@@ -1908,7 +2191,7 @@ static int SDLCALL FmvDecodeWorker(void* ud)
             continue;
         }
 
-        if (haveAudio && dc->audioDev) {
+        if (haveAudio && (dc->audioDev || dc->useSpuAudio)) {
             while (avcodec_receive_frame(dc->actx, frm) == 0) {
                 FmvWorkerQueueAudio(dc, frm);
                 av_frame_unref(frm);
@@ -2062,24 +2345,36 @@ static int PlayFromFFmpeg(const char* path)
             dc.aSampleRate = (int)optRate;
             ach = dc.aInLayout.nb_channels;
 
-            /* The game runs its own audio through OpenAL, so SDL's audio subsystem is
+            /* The game runs its own audio through OpenAL/SPU, so SDL's audio subsystem is
              * never brought up at startup — open it here exactly as the AVI/STR paths
-             * do, or SDL_OpenAudioDevice fails and every container plays silent. */
-            if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO))
-                SDL_InitSubSystem(SDL_INIT_AUDIO);
-            SDL_AudioSpec want, got;
-            SDL_memset(&want, 0, sizeof(want));
-            want.freq = dc.aSampleRate;
-            want.channels = (Uint8)ach;
-            want.format = AUDIO_S16LSB;
-            want.samples = 4096;
-            /* Device stays PAUSED (queued audio just buffers) until the first
-             * video frame is ready, so decoder warm-up cannot put audio ahead
-             * of the video clock for the whole movie. swresample itself is built
-             * by the worker off the first decoded frame. */
-            audioDev = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
-            if (!audioDev)
-                printf("[FMV] ffmpeg: audio device open failed — silent\n");
+             * do, or route through the software SPU when WASAPI exclusive mode is active. */
+            if (!FmvShouldPreferSpuAudio()) {
+                if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO))
+                    SDL_InitSubSystem(SDL_INIT_AUDIO);
+                if (SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) {
+                    SDL_AudioSpec want, got;
+                    SDL_memset(&want, 0, sizeof(want));
+                    want.freq = dc.aSampleRate;
+                    want.channels = (Uint8)ach;
+                    want.format = AUDIO_S16LSB;
+                    want.samples = 4096;
+                    /* Device stays PAUSED (queued audio just buffers) until the first
+                     * video frame is ready, so decoder warm-up cannot put audio ahead
+                     * of the video clock for the whole movie. swresample itself is built
+                     * by the worker off the first decoded frame. */
+                    audioDev = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
+                }
+            }
+            if (!audioDev) {
+                if (PcAudioConfig_UsesSoftwareSpu()) {
+                    dc.useSpuAudio = 1;
+                    FmvSpuAudio_Begin(1);
+                    printf("[FMV] ffmpeg: audio routed via software SPU (%d Hz, %d ch)\n",
+                           dc.aSampleRate, ach);
+                } else {
+                    printf("[FMV] ffmpeg: audio device open failed — silent\n");
+                }
+            }
         }
     }
 
@@ -2152,7 +2447,8 @@ static int PlayFromFFmpeg(const char* path)
              * (it made every early frame "late" → dropped → choppy 4K starts,
              * and would put audio ahead of video by the warm-up time). */
             if (!clockStarted) {
-                if (audioDev) SDL_PauseAudioDevice(audioDev, 0);
+                if (dc.useSpuAudio) FmvSpuAudio_SetPaused(0);
+                else if (audioDev) SDL_PauseAudioDevice(audioDev, 0);
                 Util_GetHPCTime(&tmr, 1); /* zero the clock */
                 clockStarted = 1;
             } else {
@@ -2206,7 +2502,8 @@ static int PlayFromFFmpeg(const char* path)
 
         /* Match the AVI/BIN paths: don't let the key that skipped/ended the movie
          * bleed a phantom Confirm into the next game state. */
-        if (audioDev) SDL_PauseAudioDevice(audioDev, 1);
+        if (dc.useSpuAudio) FmvSpuAudio_SetPaused(1);
+        else if (audioDev) SDL_PauseAudioDevice(audioDev, 1);
         for (int w = 0; w < 30 && FfmpegSkipHeld(); w++)
             SDL_Delay(16);
         SDL_PumpEvents();
@@ -2238,6 +2535,10 @@ cleanup:
     if (dc.sws) sws_freeContext(dc.sws);
     if (dc.canPush) SDL_DestroyCond(dc.canPush);
     if (dc.mtx) SDL_DestroyMutex(dc.mtx);
+    if (dc.useSpuAudio) {
+        FmvSpuAudio_End();
+        dc.useSpuAudio = 0;
+    }
     if (audioDev) SDL_CloseAudioDevice(audioDev);
     if (dc.swr) swr_free(&dc.swr);
     /* Zeroed by the memset above on the early-goto paths, and uninit of a
@@ -2360,7 +2661,8 @@ extern "C" int FMV_Play(int file_idx, int max_frames)
     /* Set up audio */
     ReadAVI::stream_format_auds_t audio_fmt = readAVI.GetAudioFormat();
     FmvAviAudio aviAudio;
-    SDL_AudioDeviceID audioDev = (OpenFmvAudio(&audio_fmt, &aviAudio) == 0) ? aviAudio.dev : 0;
+    const int hasAviAudio = (OpenFmvAudio(&audio_fmt, &aviAudio) == 0);
+    SDL_AudioDeviceID audioDev = hasAviAudio ? aviAudio.dev : 0;
 
     if (audioDev)
         SDL_PauseAudioDevice(audioDev, 0); /* Start playback */
@@ -2433,8 +2735,8 @@ extern "C" int FMV_Play(int file_idx, int max_frames)
             break;
 
         if (frame_entry.type == ReadAVI::ctype_audio_data) {
-            /* Queue audio data to SDL */
-            if (audioDev && frame_size > 0) {
+            /* Queue audio data to SDL or software SPU */
+            if ((audioDev || aviAudio.useSpu) && frame_size > 0) {
                 unsigned char* abuf = frame_entry.buf;
                 int abytes = frame_size;
 
@@ -2444,7 +2746,11 @@ extern "C" int FMV_Play(int file_idx, int max_frames)
                     continue;
 
                 FmvApplyVolume(abuf, abytes, aviAudio.spec.format);
-                SDL_QueueAudio(audioDev, abuf, abytes);
+                if (aviAudio.useSpu)
+                    FmvSpuAudio_Push(abuf, abytes, aviAudio.spec.format,
+                                     aviAudio.spec.freq, aviAudio.spec.channels);
+                else
+                    SDL_QueueAudio(audioDev, abuf, abytes);
             }
             /* Don't apply video timing for audio frames - immediately read next */
             continue;
@@ -2479,7 +2785,9 @@ extern "C" int FMV_Play(int file_idx, int max_frames)
 
 done:
     /* Clean up audio */
-    if (audioDev) {
+    if (aviAudio.useSpu) {
+        FmvSpuAudio_End();
+    } else if (audioDev) {
         SDL_PauseAudioDevice(audioDev, 1);
         SDL_CloseAudioDevice(audioDev);
     }

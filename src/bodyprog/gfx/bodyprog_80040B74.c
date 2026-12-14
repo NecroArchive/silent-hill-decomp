@@ -772,6 +772,10 @@ void Map_CollisionDataInit(void) // 0x80041E98
 
 #ifdef SH_PC_PORT
 static void Pc_ParkedCellRecord(s32 cellX, s32 cellZ); /* defined near Pc_WholeMapDrawActive */
+/* Set around a far chunk's Ipd_ChunkDraw when the fast far path took its
+ * cacheable models (bodyprog_80055028.c Pc_FarChunkSubmit). */
+static s32 s_pcFarSkipEligible = 0;
+extern int Pc_FarModelHandled(const s_ModelHeader* modelHdr);
 #endif
 
 void Map_PlaceIpdAtCell(s16 ipdFileIdx, s32 cellX, s32 cellZ) // 0x80041ED0
@@ -1021,6 +1025,18 @@ void Ipd_ActiveChunksClear(s_MapTerrain* map, s32 arg1) // 0x80042300
         else if (mf & MapFlag_TwoActiveChunks) sharedCount = 2;
         else                                   sharedCount = 4;
         step = (map->chunkBufferSize / sharedCount) & ~0x3;
+        /* No slot shares the PSX RAM buffer any more. The shared slices sit
+         * under FS_BUFFER_18/20, which the map7_s03 ending streams its DMS
+         * files into: the arena chunk (cell 2,-4) landed in slot 1, the DMS
+         * overwrote it, and every reformat retry then failed on the garbage
+         * (isLoaded stuck false, [IPDREF] HIT-MISMATCH each frame) -- no run
+         * floor, no town road, no collision. PSX survives because its chunk
+         * reload at step 9 re-reads into the clobbered slice; PC keeps the
+         * chunk on a buffer nothing else writes. The owned size is the whole
+         * buffer, so a single-chunk map's largest IPD fits without the
+         * oversize gate. */
+        sharedCount = 0;
+        (void)step;
     }
 
     /* Per-slot owned buffers for slots past the shared-slice count. A slot's
@@ -1064,7 +1080,8 @@ void Ipd_ActiveChunksClear(s_MapTerrain* map, s32 arg1) // 0x80042300
             }
             else
             {
-                s32 ownedSize = indivSize > 0 ? indivSize : 65536;
+                s32 ownedSize = map->chunkBufferSize > 0 ? map->chunkBufferSize : 0x2C000;
+                (void)indivSize;
                 if (s_pcSlotOwnedBuf[i] == NULL)
                 {
                     s_pcSlotOwnedBuf[i] = (s_IpdHeader*)calloc(1, ownedSize);
@@ -1432,14 +1449,6 @@ void Ipd_ChunkInit(q19_12 posX0, q19_12 posZ0, q19_12 posX1, q19_12 posZ1) // 0x
     s32         fullPageTexCount;
     s_Chunk* curChunk;
 
-#ifdef SH_PC_PORT
-    {
-        static s32 chunkInitCallCount = 0;
-        if (chunkInitCallCount < 20 || (chunkInitCallCount % 300) == 0) {
-        }
-        chunkInitCallCount++;
-    }
-#endif
 
     g_Map.positionX = posX1;
     g_Map.positionZ = posZ1;
@@ -1630,9 +1639,6 @@ q19_12 Ipd_DistanceToEdgeGet(q19_12 posX, q19_12 posZ, s32 cellX, s32 cellZ) // 
     return Vc_VectorMagnitudeCalc(x, 0, z);
 }
 
-#ifdef SH_PC_PORT
-static bool s_chunkScanShouldLog = false;
-#endif
 
 s32 Map_ChunkLoad(s_MapTerrain* map, q19_12 posX0, q19_12 posZ0, q19_12 posX1, q19_12 posZ1) // 0x80042EBC
 {
@@ -1660,24 +1666,6 @@ s32 Map_ChunkLoad(s_MapTerrain* map, q19_12 posX0, q19_12 posZ0, q19_12 posX1, q
     map->cellX = cellX1;
     map->cellZ = cellZ1;
 
-#ifdef SH_PC_PORT
-    {
-        static int chunkLoadCallsSinceCellChange = 0;
-        static int prevCellX = 999, prevCellZ = 999;
-        static int totalCalls = 0;
-        bool cellChanged = (cellX0 != prevCellX || cellZ0 != prevCellZ);
-        s_chunkScanShouldLog = cellChanged || (chunkLoadCallsSinceCellChange < 10) || ((totalCalls % 300) == 0);
-        totalCalls++;
-        if (cellChanged) {
-            chunkLoadCallsSinceCellChange = 0;
-            prevCellX = cellX0;
-            prevCellZ = cellZ0;
-        }
-        chunkLoadCallsSinceCellChange++;
-        if (s_chunkScanShouldLog) {
-        }
-    }
-#endif
 
     Ipd_ActiveChunksSample(map, posX0, posZ0, posX1, posZ1, map->isExterior);
     Ipd_ChunkMaterialsApply(map);
@@ -2069,13 +2057,18 @@ static void Pc_WholeMapRoomTableEnsure(void)
      * adjoining bands. Hosted-interior rooms come from the per-cell fallback
      * grid (MAP_ROOM_IDXS), so all 5 samples agree inside a house cell and it
      * can never gain an outdoor sample. Room cell counts are DISTINCT-CELL
-     * counts (a room seen by several samples of one cell counts once). */
+     * counts (a room seen by several samples of one cell counts once).
+     * Size alone still lost map2_s00's crossroads: each is its own 1-cell
+     * room, and a cell lying wholly inside one sees it at all 5 samples. So a
+     * second test: a room that covers only PART of some cell (8x8 samples) is
+     * a street-grid band, never a per-cell interior, and counts as outdoor. */
     static const s32 SAMPLE_OFS[5][2] = {
         { 0, 0 },
         { -Q12(14.0f), -Q12(14.0f) }, { -Q12(14.0f), Q12(14.0f) },
         {  Q12(14.0f), -Q12(14.0f) }, {  Q12(14.0f), Q12(14.0f) },
     };
     u8  cellRooms[19][16][5];
+    u8  partial[256];
     s32 x;
     s32 z;
     s32 s;
@@ -2086,6 +2079,7 @@ static void Pc_WholeMapRoomTableEnsure(void)
 
     bzero(s_pcRoomCellCount, sizeof(s_pcRoomCellCount));
     bzero(s_pcCellOutdoor, sizeof(s_pcCellOutdoor));
+    bzero(partial, sizeof(partial));
 
     if (g_MapOverlayHdr.mapRoomIdxGet == NULL || g_Map.chunkGridCenter == NULL)
     {
@@ -2120,9 +2114,30 @@ static void Pc_WholeMapRoomTableEnsure(void)
                 if (!seen)
                     s_pcRoomCellCount[room]++;
             }
+
+            {
+                u8  hits[256];
+                u8  dense[64];
+                s32 i;
+
+                bzero(hits, sizeof(hits));
+                for (i = 0; i < 64; i++)
+                {
+                    dense[i] = g_MapOverlayHdr.mapRoomIdxGet(
+                        x * CHUNK_CELL_SIZE + ((i & 7) * 2 + 1) * (CHUNK_CELL_SIZE / 16),
+                        z * CHUNK_CELL_SIZE + ((i >> 3) * 2 + 1) * (CHUNK_CELL_SIZE / 16));
+                    hits[dense[i]]++;
+                }
+                for (i = 0; i < 64; i++)
+                {
+                    if (hits[dense[i]] < 64)
+                        partial[dense[i]] = 1;
+                }
+            }
         }
     }
 
+    partial[0] = 0; /* "no room": the void around authored areas */
     for (z = -8; z < 11; z++)
     {
         for (x = -8; x < 8; x++)
@@ -2132,7 +2147,8 @@ static void Pc_WholeMapRoomTableEnsure(void)
 
             for (s = 0; s < 5; s++)
             {
-                if (s_pcRoomCellCount[cellRooms[z + 8][x + 8][s]] >= PC_WM_MIN_ROOM_CELLS)
+                if (s_pcRoomCellCount[cellRooms[z + 8][x + 8][s]] >= PC_WM_MIN_ROOM_CELLS ||
+                    partial[cellRooms[z + 8][x + 8][s]])
                 {
                     s_pcCellOutdoor[z + 8][x + 8] = 1;
                     outdoorCells++;
@@ -2144,15 +2160,16 @@ static void Pc_WholeMapRoomTableEnsure(void)
 
     s_pcRoomTableValid = 1;
 
-    if (g_PcConfig.wholeMapExteriors && g_Map.isExterior)
+    if (Pc_WholeMapEnabled() && g_Map.isExterior)
     {
         s32 r;
         SH_DBG("[WHOLEMAP] room table: %d outdoor cells; distinct-cell counts per room:", outdoorCells);
         for (r = 0; r < 256; r++)
         {
             if (s_pcRoomCellCount[r] != 0)
-                SH_DBG("[WHOLEMAP]   room %d: %d cells%s", r, (int)s_pcRoomCellCount[r],
-                       (s_pcRoomCellCount[r] >= PC_WM_MIN_ROOM_CELLS) ? " (outdoor)" : "");
+                SH_DBG("[WHOLEMAP]   room %d: %d cells%s%s", r, (int)s_pcRoomCellCount[r],
+                       (s_pcRoomCellCount[r] >= PC_WM_MIN_ROOM_CELLS || partial[r]) ? " (outdoor)" : "",
+                       partial[r] ? " partial" : "");
         }
     }
 }
@@ -2166,12 +2183,74 @@ static int Pc_WholeMapCellOutdoor(s32 cellX, s32 cellZ)
     return s_pcCellOutdoor[cellZ + 8][cellX + 8];
 }
 
+/* World Visibility has something to show below fog 1.0, where the game's
+ * fog no longer ends the view, and wherever the volumetric fog stands in for
+ * that fog (a daylight street with it on), at any fog strength: there the fog
+ * strength only sets how thick its haze is. */
+static int Pc_WorldVisOn(void)
+{
+    extern float g_PsyX_FogStrength;
+    extern int   g_PsyX_VolFogTakeover;
+
+    return g_PcConfig.worldVisibility && (g_PsyX_FogStrength < 1.0f || g_PsyX_VolFogTakeover);
+}
+
+int Pc_WholeMapEnabled(void)
+{
+    extern int   g_PsxUsePgxp;
+
+    /* The far band is depth-tested on PGXP's per-vertex view depth; without
+     * it the distant town sorts wrong, so the mode stays off. The launcher
+     * offers to turn PGXP on when the fog is lowered. */
+    if (!g_PsxUsePgxp)
+        return 0;
+    /* World Visibility is the switch for every mode. The far chunks (outside
+     * the 3x3 around Harry) draw uncapped, while the near ones keep the cap
+     * Pc_WorldVisCap leaves them when it is off: on without it, the town showed
+     * past a fogged band of missing ground between the two. */
+    if (!Pc_WorldVisOn())
+        return 0;
+    /* Not in the dark exteriors (black fog: the night town, the late game).
+     * Nothing far off is lit enough to see, and drawing the whole town there
+     * still costs as much as in daylight. */
+    if (g_PcConfig.wholeMapExteriors == 2)
+        return (g_WorldEnvWork.fog.color.r >= 40 || g_WorldEnvWork.fog.color.g >= 40 ||
+                g_WorldEnvWork.fog.color.b >= 40);
+    return g_PcConfig.wholeMapExteriors != 0;
+}
+
+/* World Visibility's range: how far the far chunks reach, as a distance in
+ * cells between cell centres from Harry's cell. The range only ever trims
+ * the far set; the 3x3 around Harry is exempt and draws uncapped whenever
+ * the far set draws (Pc_WorldVisCap), so there is never a band between the
+ * two with nothing in it. */
+static int Pc_WholeMapCellOutOfRange(s32 cellX, s32 cellZ)
+{
+    const int r = g_PcConfig.worldVisibilityCells;
+    s32       dx, dz;
+
+    if (r <= 0)
+        return 0;
+    dx = cellX - FLOOR_TO_STEP(Q12_TO_Q8(g_SysWork.playerWork.player.position.vx), Q12_TO_Q8(CHUNK_CELL_SIZE));
+    dz = cellZ - FLOOR_TO_STEP(Q12_TO_Q8(g_SysWork.playerWork.player.position.vz), Q12_TO_Q8(CHUNK_CELL_SIZE));
+    if (dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1)
+        return 0;
+    return dx * dx + dz * dz > r * r;
+}
+
+int Pc_WorldVisCap(int stock)
+{
+    if (!Pc_WorldVisOn() || stock <= 0)
+        return stock;
+    return 0x7FFFFFFF;
+}
+
 int Pc_WholeMapDrawActive(void)
 {
     s32 pcx;
     s32 pcz;
 
-    if (!(g_PcConfig.wholeMapExteriors && g_PcConfig.preloadChunks &&
+    if (!(Pc_WholeMapEnabled() && g_PcConfig.preloadChunks &&
           g_PcConfig.residentTextures && g_Map.isExterior))
     {
         return 0;
@@ -2187,6 +2266,24 @@ int Pc_WholeMapDrawActive(void)
     pcx = FLOOR_TO_STEP(Q12_TO_Q8(g_SysWork.playerWork.player.position.vx), Q12_TO_Q8(CHUNK_CELL_SIZE));
     pcz = FLOOR_TO_STEP(Q12_TO_Q8(g_SysWork.playerWork.player.position.vz), Q12_TO_Q8(CHUNK_CELL_SIZE));
 
+    return Pc_WholeMapCellOutdoor(pcx, pcz);
+}
+
+/* Whether Harry stands on a street. The map's exterior flag alone takes a
+ * building hosted in a street map (the cafe in map0_s01, the Levin house) for
+ * outdoors; the cell under him, classified as for the whole-town mode, does
+ * not. A map with no room data is taken at its flag. */
+int Pc_PlayerOutdoors(void)
+{
+    s32 pcx;
+    s32 pcz;
+
+    if (!g_Map.isExterior)
+        return 0;
+    if (g_MapOverlayHdr.mapRoomIdxGet == NULL || g_Map.chunkGridCenter == NULL)
+        return 1;
+    pcx = FLOOR_TO_STEP(Q12_TO_Q8(g_SysWork.playerWork.player.position.vx), Q12_TO_Q8(CHUNK_CELL_SIZE));
+    pcz = FLOOR_TO_STEP(Q12_TO_Q8(g_SysWork.playerWork.player.position.vz), Q12_TO_Q8(CHUNK_CELL_SIZE));
     return Pc_WholeMapCellOutdoor(pcx, pcz);
 }
 #endif
@@ -2448,7 +2545,11 @@ void Ipd_ChunkMaterialsApply(s_MapTerrain* map) // 0x800433B8
      * never be exhausted before the player's own cell gets its pages"); this
      * path never was. Two cells keeps the flight's surroundings textured while
      * claiming a small fraction of the pool. */
-    q19_12 _matDist = (g_PcConfig.preloadChunks && g_DebugCamEnabled && !g_DebugFogDisabled)
+    /* Not gated on the fog toggle: which chunks keep their texture pages has
+     * nothing to do with fog, and tying the two meant Numpad . silently
+     * changed what was textured -- the free camera now starts with fog off,
+     * which would have taken this path with it. */
+    q19_12 _matDist = (g_PcConfig.preloadChunks && g_DebugCamEnabled)
                           ? (q19_12)(2 * Q12_TO_Q8(CHUNK_CELL_SIZE))
                           : Q12(0.0f);
     if (g_PcConfig.drawDistancePct > 100 && _matDist == Q12(0.0f))
@@ -2752,6 +2853,66 @@ static float Pc_WholeMapConeSlope(void)
     return slope;
 }
 
+/* Outdoors only: thin fog exposes the spawn ring on the open streets, and
+ * interiors must keep the PSX spawn/despawn rules whatever the fog. */
+int Pc_LongViewActive(void)
+{
+    extern float g_PsyX_FogStrength;
+
+    return g_Map.isExterior && g_PsyX_FogStrength < 1.0f;
+}
+
+/* Scenes authored for the stock fog (the final map's ending, where thin fog
+ * shows Kaufmann's body behind the shot) raise the live fog to at least the
+ * default for as long as they ask, every frame. The user's setting is never
+ * written: the first frame nobody asks, the value from before comes back. */
+static int   s_pcFogFloorAsked = 0;
+static int   s_pcFogFloorHeld  = 0;
+static float s_pcFogFloorSaved = 0.0f;
+
+void Pc_FogFloorRequest(void)
+{
+    extern float g_PsyX_FogStrength;
+
+    if (!s_pcFogFloorHeld)
+    {
+        s_pcFogFloorHeld  = 1;
+        s_pcFogFloorSaved = g_PsyX_FogStrength;
+    }
+    if (g_PsyX_FogStrength < 1.0f)
+        g_PsyX_FogStrength = 1.0f;
+    s_pcFogFloorAsked = 1;
+}
+
+void Pc_FogFloorFrameEnd(void)
+{
+    extern float g_PsyX_FogStrength;
+
+    if (s_pcFogFloorHeld && !s_pcFogFloorAsked)
+    {
+        g_PsyX_FogStrength = s_pcFogFloorSaved;
+        s_pcFogFloorHeld   = 0;
+    }
+    s_pcFogFloorAsked = 0;
+}
+
+int Pc_WorldPointInView(int x, int z)
+{
+    /* A spawning or despawning monster is a body, not a point: a 3u margin
+     * keeps one standing at the frustum edge from popping half on screen. */
+    const s32 MARGIN = Q12_TO_Q8(Q12(3.0f));
+    s32       px     = Q12_TO_Q8(x);
+    s32       pz     = Q12_TO_Q8(z);
+    s32       vx     = (s32)(((s64)GsWSMATRIX.m[0][0] * px + (s64)GsWSMATRIX.m[0][2] * pz) >> 12) + GsWSMATRIX.t[0];
+    s32       vz     = (s32)(((s64)GsWSMATRIX.m[2][0] * px + (s64)GsWSMATRIX.m[2][2] * pz) >> 12) + GsWSMATRIX.t[2];
+    float     ax;
+
+    if (vz < -MARGIN)
+        return 0;
+    ax = (float)(vx < 0 ? -vx : vx);
+    return ax <= (float)vz * Pc_WholeMapConeSlope() + (float)MARGIN;
+}
+
 /* View-space depth of a cell center (Q8 world units; GsWSMATRIX row 2 is the
  * camera forward axis, matching RTPS MAC3 — positive = in front). Also serves
  * as the painter's sort key for the whole-town submit order. */
@@ -2790,6 +2951,11 @@ void Ipd_ChunkCheckDraw(GsOT* ot, s32 arg1) // 0x80043A24
     s32         queueState;
     s_Chunk* curChunk;
 
+#ifdef SH_PC_PORT
+    extern int    g_PsxWholeMapProbe;
+    extern double g_wmTChunks;
+    Uint64        pcProbeT0 = (g_PsxWholeMapProbe == 1) ? SDL_GetPerformanceCounter() : 0;
+#endif
     queueState = Fs_QueueEntryLoadStatusGet(g_Map.globalLm.queueIdx);
 
     if (queueState == ChunkLoadState_Unloaded)
@@ -2817,7 +2983,6 @@ void Ipd_ChunkCheckDraw(GsOT* ot, s32 arg1) // 0x80043A24
          * player stands in, which is the empty free-cam view. Room visibility
          * below now does the selecting instead, so the 16 are the RIGHT 16. */
         int drawLimit = (g_DebugCamEnabled && !Pc_WholeMapDrawActive()) ? 16 : PC_MAX_IPD_CHUNKS;
-        int totalChunks = 0, loadedChunks = 0, cellMatchChunks = 0, culledChunks = 0;
         /* Whole-town mode: unclamp the GTE projection for far world vertices (see
          * PsyX_GTE.cpp). Scoped to this world-chunk loop so only the map geometry
          * takes the far path — characters/particles/HUD keep the exact PSX path. */
@@ -2827,17 +2992,19 @@ void Ipd_ChunkCheckDraw(GsOT* ot, s32 arg1) // 0x80043A24
         s32      wmViewZ[PC_MAX_IPD_CHUNKS];
         s32      wmCount = 0;
         g_PsxWholeMapFar = wmFar;
+        if (wmFar)
+        {
+            extern void Pc_FarOtBegin(GsOT* ot);
+            extern void Pc_FarFrameBegin(s32 arg, const void* mapKey);
+            Pc_FarOtBegin(ot);
+            Pc_FarFrameBegin(arg1, g_Map.chunkGridCenter);
+        }
 #endif
     for (; curChunk < &g_Map.activeChunks[g_Map.activeChunkCount]; curChunk++)
     {
-#ifdef SH_PC_PORT
-        totalChunks++;
-        if (IpdHeader_LoadStateGet(curChunk) >= StaticModelLoadState_Loaded) loadedChunks++;
-#endif
         if (IpdHeader_LoadStateGet(curChunk) >= StaticModelLoadState_Loaded && Ipd_CellPositionMatchCheck(curChunk, &g_Map))
         {
 #ifdef SH_PC_PORT
-            cellMatchChunks++;
             /* Whole-town draw set = outdoor cells only (streets/alleys; hosted
              * interior islands and parked cells excluded — they'd float in the
              * flyover view and bleed through house rooms), bounded to what is
@@ -2849,9 +3016,9 @@ void Ipd_ChunkCheckDraw(GsOT* ot, s32 arg1) // 0x80043A24
             {
                 if (curChunk->paddedDistanceToEdge0 > Q12(0.0f) &&
                     (!Pc_WholeMapCellOutdoor(curChunk->cellX, curChunk->cellZ) ||
-                     Pc_WholeMapChunkCulled(curChunk->cellX, curChunk->cellZ, wmConeSlope)))
+                     Pc_WholeMapChunkCulled(curChunk->cellX, curChunk->cellZ, wmConeSlope) ||
+                     Pc_WholeMapCellOutOfRange(curChunk->cellX, curChunk->cellZ)))
                 {
-                    culledChunks++;
                     continue;
                 }
                 /* Collect for sorted submission instead of drawing inline. */
@@ -2903,7 +3070,6 @@ void Ipd_ChunkCheckDraw(GsOT* ot, s32 arg1) // 0x80043A24
         {
             if ((u8*)GsOUT_PACKET_P - wmPktBase > PC_WM_PACKET_BUDGET)
             {
-                culledChunks += wmCount - i;
                 break;
             }
             /* Feed this chunk's true cell-center view depth so its saturated
@@ -2911,78 +3077,40 @@ void Ipd_ChunkCheckDraw(GsOT* ot, s32 arg1) // 0x80043A24
              * plane (cells are 40u-confined, so per-chunk depth is exact enough
              * for block-vs-block ordering). SZ units == Q8 view units. */
             g_PsxWholeMapChunkSz = wmViewZ[i] > 0 ? wmViewZ[i] : 0;
+            /* The 3x3 cells around the player keep the full PSX path (PGXP
+             * near clip, flashlight, exact behaviour); farther chunks send
+             * their cacheable models through the fast far path. */
+            {
+                extern int Pc_FarChunkSubmit(const s_IpdHeader* ipd);
+                s32 pcx = FLOOR_TO_STEP(Q12_TO_Q8(g_SysWork.playerWork.player.position.vx), Q12_TO_Q8(CHUNK_CELL_SIZE));
+                s32 pcz = FLOOR_TO_STEP(Q12_TO_Q8(g_SysWork.playerWork.player.position.vz), Q12_TO_Q8(CHUNK_CELL_SIZE));
+                s32 dx  = wmChunks[i]->cellX - pcx;
+                s32 dz  = wmChunks[i]->cellZ - pcz;
+                s_pcFarSkipEligible = (dx < -1 || dx > 1 || dz < -1 || dz > 1) &&
+                                      Pc_FarChunkSubmit(wmChunks[i]->ipdHdr);
+            }
             Ipd_ChunkDraw(wmChunks[i]->ipdHdr, g_Map.positionX, g_Map.positionZ, ot, arg1);
+            s_pcFarSkipEligible = 0;
             if (++drawCount >= drawLimit) break;
         }
     }
+    if (g_PsxWholeMapFar)
+    {
+        extern void Pc_FarFrameEnd(GsOT* ot);
+        Pc_FarFrameEnd(ot);
+    }
     g_PsxWholeMapFar = 0; /* far re-projection is world-geometry only */
+    if (g_PsxWholeMapProbe == 1)
+        g_wmTChunks += (double)(SDL_GetPerformanceCounter() - pcProbeT0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+    {
+        extern void Pc_FarOtEnd(void);
+        Pc_FarOtEnd();
+    }
     g_PsxWholeMapChunkSz = 0;
 #endif
 #ifdef SH_PC_PORT
-    /* TEMP [WHOLEMAP] probe (remove when the whole-town report closes): with
-     * the mode active, confirm every chunk actually submits — separates a
-     * residual chunk gate from the GTE far-projection limit. */
     /* Merged-doorway leaves ride on the same OT as the chunks they came from. */
     Pc_Openworld_DoorsDraw(ot, arg1);
-
-    if (g_Map.isExterior && g_PcConfig.wholeMapExteriors)
-    {
-        static u32 s_wmLogMs = 0;
-        if ((SDL_GetTicks() - s_wmLogMs) > 2000)
-        {
-            s_wmLogMs = SDL_GetTicks();
-            SH_DBG("[WHOLEMAP] active=%d preload=%d resident=%d fog=%d roomIdx=%d total=%d loaded=%d drawn=%d culled=%d",
-                   Pc_WholeMapDrawActive(), g_PcConfig.preloadChunks, g_PcConfig.residentTextures,
-                   (int)g_WorldEnvWork.isFogEnabled, (int)g_SavegamePtr->mapRoomIdx,
-                   totalChunks, loadedChunks, drawCount, culledChunks);
-        }
-    }
-
-    /* Once/sec while the world is void (black-void diagnosis): fires when
-     * NOTHING draws OR when the player's own cell specifically isn't among
-     * the drawn chunks (a "room missing, neighbor visible" void would
-     * otherwise stay silent). Dumps which stage failed per slot. */
-    {
-        static u32 s_lastDrawLogMs = 0;
-        int playerCellDrawn = 0;
-        if (!g_Map.isExterior)
-        {
-            s_Chunk* pc;
-            for (pc = &g_Map.activeChunks[0]; pc < &g_Map.activeChunks[g_Map.activeChunkCount]; pc++)
-            {
-                if (pc->queueIdx != NO_VALUE &&
-                    pc->cellX == g_Map.cellX && pc->cellZ == g_Map.cellZ &&
-                    IpdHeader_LoadStateGet(pc) >= StaticModelLoadState_Loaded)
-                {
-                    playerCellDrawn = 1;
-                    break;
-                }
-            }
-        }
-        else
-        {
-            playerCellDrawn = (cellMatchChunks != 0);
-        }
-        if ((cellMatchChunks == 0 || !playerCellDrawn) && (SDL_GetTicks() - s_lastDrawLogMs) > 1000)
-        {
-            s_lastDrawLogMs = SDL_GetTicks();
-            SH_DBG("[IPD-DRAW] VOID playerCellDrawn=%d total=%d loaded=%d cellMatch=%d mapCell=(%d,%d) tag=%s",
-                   playerCellDrawn, totalChunks, loadedChunks, cellMatchChunks,
-                   (int)g_Map.cellX, (int)g_Map.cellZ, g_Map.mapTag);
-            {
-                s_Chunk* c;
-                for (c = &g_Map.activeChunks[0]; c < &g_Map.activeChunks[g_Map.activeChunkCount]; c++)
-                {
-                    if (c->queueIdx == NO_VALUE) continue;
-                    SH_DBG("[IPD-DRAW]   slot=%d cell=(%d,%d) loadState=%d qState=%d isLoaded=%d",
-                           (int)(c - g_Map.activeChunks), (int)c->cellX, (int)c->cellZ,
-                           (int)IpdHeader_LoadStateGet(c),
-                           (int)Fs_QueueEntryLoadStatusGet(c->queueIdx),
-                           (c->ipdHdr != NULL) ? (int)c->ipdHdr->isLoaded : -1);
-                }
-            }
-        }
-    }
     }
 #endif
 }
@@ -3004,7 +3132,7 @@ bool Ipd_CellPositionMatchCheck(s_Chunk* chunk, s_MapTerrain* map)
      * survived the exact-cell fix on every default config). disableCulling
      * keeps its real meaning elsewhere: within the visible room every model
      * buffer still draws (Ipd_ChunkDraw draw-all), and exteriors pass below. */
-    if (g_PcConfig.disableCulling && map->isExterior) return true;
+    if (PC_CULL_OFF() && map->isExterior) return true;
     /* Interiors draw ONLY the player's cell, exactly like retail. Interior
      * maps are a packing of self-contained room islands — one room per 40u
      * cell, 16-28u of dead space between islands, zero cross-cell geometry
@@ -3035,6 +3163,16 @@ bool Ipd_CellPositionMatchCheck(s_Chunk* chunk, s_MapTerrain* map)
          * chase cam can face any direction. No-op where a room is a single
          * self-contained cell (mapRoomIdxGet differs across the gap); loaded
          * state is already gated by the caller. */
+        /* Not in the two boss arenas. Each is one open room in one cell, with
+         * nothing but black past its edge on PSX, and the same-room test above
+         * cannot tell them apart from their neighbours: it samples cell CENTRES,
+         * and Map_RoomIdxGet maps any point outside its room bands to the same
+         * table entry, so most of map1_s05's column-0 cells "match" and the
+         * school rooms around the Split Head arena drew across the void. This is
+         * the exact-cell rule bdf8daa69 gave these arenas, which the July
+         * widening reopened. */
+        if (g_SavegamePtr->mapIdx == MapIdx_MAP1_S05 || g_SavegamePtr->mapIdx == MapIdx_MAP7_S03)
+            return false;
         {
             s32 dx = (s32)chunk->cellX - map->cellX;
             s32 dz = (s32)chunk->cellZ - map->cellZ;
@@ -3101,11 +3239,22 @@ void IpdHeader_FixOffsets(s_IpdHeader* ipdHdr, s_LmHeader** lmHdrs, s32 lmHdrCou
 
         /* [IPDREF] every reformat with its registry verdict: hit-mismatch means
          * this buffer was reformatted before and its lmHdr bytes changed (fresh
-         * read = expected; anything else = the double-fixup entry). */
-        SH_DBG("[IPDREF] hdr=%p registry=%s lmBytes=%p",
-               (void*)ipdHdr,
-               (slot < 0) ? "MISS" : "HIT-MISMATCH",
-               (void*)ipdHdr->lmHdr);
+         * read = expected; anything else = the double-fixup entry). A buffer
+         * that fails the reformat is retried every frame, so repeats of the
+         * same (hdr, lmHdr) pair are not logged again. */
+        {
+            static void* s_ipdrefHdr = NULL;
+            static void* s_ipdrefLm  = NULL;
+            if (s_ipdrefHdr != (void*)ipdHdr || s_ipdrefLm != (void*)ipdHdr->lmHdr)
+            {
+                s_ipdrefHdr = (void*)ipdHdr;
+                s_ipdrefLm  = (void*)ipdHdr->lmHdr;
+                SH_DBG("[IPDREF] hdr=%p registry=%s lmBytes=%p",
+                       (void*)ipdHdr,
+                       (slot < 0) ? "MISS" : "HIT-MISMATCH",
+                       (void*)ipdHdr->lmHdr);
+            }
+        }
 
         extern bool IpdHeader_FixOffsets_PC(s_IpdHeader* ipdHdr);
         if (!IpdHeader_FixOffsets_PC(ipdHdr)) {
@@ -3391,6 +3540,36 @@ void func_80044044(s_IpdHeader* ipd, s32 cellX, s32 cellZ) // 0x80044044
     ipd->collisionData.positionZ += (cellZ - prevCellZ) * Q12_TO_Q8(CHUNK_CELL_SIZE);
 }
 
+#ifdef SH_PC_PORT
+extern MATRIX D_800C3868;
+extern MATRIX VbWvsMatrix;
+
+/* Vw_CoordToWorldAndViewMatrices rotates the camera-relative model origin with
+ * gte_ldlvl + rtirtr, which loads it into the 16-bit IR registers. Past 128u
+ * from the camera it wraps by 256u, so every model in a far chunk was drawn at
+ * a wrapped spot near the player: the floating beams, trunkless tree crowns and
+ * buildings popping in on a turn that whole-map mode showed. Redo the
+ * translation in 64-bit. Origins inside +-128u give the identical result, so
+ * only the previously wrapped ones change. */
+static void Pc_WholeMapViewTransFix(const MATRIX* worldMat, MATRIX* viewMat)
+{
+    s32 rx = worldMat->t[0] - D_800C3868.t[0];
+    s32 ry = worldMat->t[1] - D_800C3868.t[1];
+    s32 rz = worldMat->t[2] - D_800C3868.t[2];
+    s32 i;
+
+    if (rx >= -0x8000 && rx < 0x8000 && ry >= -0x8000 && ry < 0x8000 && rz >= -0x8000 && rz < 0x8000)
+        return;
+
+    for (i = 0; i < 3; i++)
+    {
+        viewMat->t[i] = VbWvsMatrix.t[i] +
+            (s32)(((s64)VbWvsMatrix.m[i][0] * rx + (s64)VbWvsMatrix.m[i][1] * ry +
+                   (s64)VbWvsMatrix.m[i][2] * rz) >> 12);
+    }
+}
+#endif
+
 void Ipd_ChunkDraw(s_IpdHeader* ipdHdr, q19_12 posX, q19_12 posZ, GsOT* ot, bool arg4) // 0x80044090
 {
     #define CHUNK_SUBCELL_SIZE Q8(8.0f)
@@ -3443,7 +3622,7 @@ void Ipd_ChunkDraw(s_IpdHeader* ipdHdr, q19_12 posX, q19_12 posZ, GsOT* ot, bool
     modelCoord.super       = NULL;
 
 #ifdef SH_PC_PORT
-    if (g_DebugCamEnabled || g_PcConfig.disableCulling || Pc_WholeMapDrawActive()) {
+    if (g_DebugCamEnabled || PC_CULL_OFF() || Pc_WholeMapDrawActive()) {
         /* Render ALL model buffers, skip subcell/spatial culling. Whole-map
          * mode needs this too: the baked subcell PVS rectangles only cover
          * viewer offsets within ±3.2 cells of the chunk (s16 q7_8), so far
@@ -3458,12 +3637,14 @@ void Ipd_ChunkDraw(s_IpdHeader* ipdHdr, q19_12 posX, q19_12 posZ, GsOT* ot, bool
                 for (curBufC = ipdModelBuf->modelInstances; curBufC < &ipdModelBuf->modelInstances[ipdModelBuf->modelInstanceCount]; curBufC++)
                 {
                     modelInfo.modelHdr = curBufC->modelHdr;
-                    if (modelInfo.modelHdr != NULL)
+                    if (modelInfo.modelHdr != NULL &&
+                        !(s_pcFarSkipEligible && Pc_FarModelHandled(modelInfo.modelHdr)))
                     {
                         modelCoord.workm       = curBufC->mat;
                         modelCoord.workm.t[0] += cellBoundX;
                         modelCoord.workm.t[2] += cellBoundZ;
                         Vw_CoordToWorldAndViewMatrices(&modelCoord, &worldMat, &viewMat);
+                        Pc_WholeMapViewTransFix(&worldMat, &viewMat);
                         func_80057090(&modelInfo, ot, arg4, &viewMat, &worldMat, 0);
                     }
                 }
@@ -3569,7 +3750,7 @@ bool Gfx_ChunkSubcellVisibleCheck(s_IpdModelBuffer* modelBuf, q7_8 subcellX, q7_
 
 #ifdef SH_PC_PORT
     /* Console `CULL` promises "draw everything": include the subcell gate. */
-    if (g_PcConfig.disableCulling)
+    if (PC_CULL_OFF())
     {
         return true;
     }

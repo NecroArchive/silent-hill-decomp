@@ -16,6 +16,7 @@
 #include "pc_item_unq.h" /* Pc_ItemUnq_FromItemId: itemId -> UNQ file index */
 #include "sh_log.h"
 #include "pc_big_tmd.h" /* Pc_BigTmd_Resolve at the FS_BUFFER_5/8 consumers */
+#include "pc_inventory_guard.h"
 #endif
 
 const s32 pad_rodata_800262F8 = 0;
@@ -547,6 +548,9 @@ const char* g_ItemDescriptions[] = {
 
 #ifdef SH_PC_PORT
 #include "lang_text.h" /* PAL localized item text (NULL = use the US string) */
+#include "lang_jpn.h"  /* NTSC-J inventory labels */
+#include "lang_ar.h"
+#include "main/fileinfo.h" /* g_GameRegion */
 
 static const char* s_ItemName(u8 id) {
     int idx = (int)id - 32;
@@ -563,6 +567,52 @@ static const char* s_ItemDesc(u8 id) {
     if (lang != NULL)
         return lang;
     return (idx >= 0 && idx < n && g_ItemDescriptions[idx]) ? g_ItemDescriptions[idx] : "";
+}
+
+/* The inventory's x positions are retail's, tuned to the English label and
+ * item-name widths. Translated text is wider and ran into its neighbour
+ * ("NombrBalas de revólverReserva83"), so positions grow by how much wider
+ * the translation is than the English it replaces. */
+static s32 Inventory_LangGrow(const char* en)
+{
+    s32 grow;
+
+    /* The USA Arabic patch lays this screen out right to left with its own
+     * constants; growing LTR positions would only push them the wrong way. */
+    if (Pc_ArDisc() == AR_DISC_USA_MANSOUR)
+        return 0;
+
+    grow = Pc_LangMenuTextWidth(Pc_LangMenuText(en)) - Pc_LangMenuTextWidth(en);
+    return grow > 0 ? grow : 0;
+}
+
+static s32 Inventory_ItemNameX(void)
+{
+    return PC_AR_USA(263, 68 + Inventory_LangGrow("Name:"));
+}
+
+/* Tags after the item name (Stock:, ==On==, ...) keep the English right edge
+ * so their counts stay put. One that would overlap the name more than the
+ * English layout does drops to the empty row below it; comparing against
+ * the English overlap leaves retail English exactly as it was. Returns y. */
+static s32 Inventory_NameRowTagPosition(s32 x, const char* tag, u8 itemId)
+{
+    s32         idx    = (s32)itemId - 32;
+    s32         n      = (s32)(sizeof(INVENTORY_ITEM_NAMES) / sizeof(INVENTORY_ITEM_NAMES[0]));
+    const char* usName = (idx >= 0 && idx < n && INVENTORY_ITEM_NAMES[idx]) ? INVENTORY_ITEM_NAMES[idx] : "";
+    s32         gapEn  = x - (68 + Pc_LangMenuTextWidth(usName));
+    s32         tagX   = x - Inventory_LangGrow(tag);
+    s32         gap    = tagX - (Inventory_ItemNameX() + Pc_LangMenuTextWidth(Pc_LangMenuText(s_ItemName(itemId))));
+    s32         y      = (gap < 0 && gap < gapEn) ? 216 : 200;
+
+    /* Its overlap test assumes LTR; the USA Arabic patch keeps the tag on the name row. */
+    if (Pc_ArDisc() == AR_DISC_USA_MANSOUR)
+    {
+        tagX = x;
+        y    = 200;
+    }
+    Gfx_StringSetPosition(tagX, y);
+    return y;
 }
 #endif
 
@@ -1173,6 +1223,10 @@ void Gfx_ItemScreens_DrawInit(u32* selectedItemId) // 0x8004F764
         "No.",
         "Name:"
     };
+#ifdef SH_PC_PORT
+    static const s16 LABEL_STR_X_AR_PAL[6] = { 123, 141, 27, 236, 229, 38 };
+    static const s16 LABEL_STR_X_AR_USA[8] = { 172, 176, 84, 274, 269, 74, 304, 304 };
+#endif
 
     Gfx_StringSetColor(StringColorId_White);
 
@@ -1181,8 +1235,33 @@ void Gfx_ItemScreens_DrawInit(u32* selectedItemId) // 0x8004F764
     {
         for (i = 0; i < ARRAY_SIZE(LABEL_STR_POS_TABLE); i++)
         {
+#ifdef SH_PC_PORT
+            /* "Exit" and "Map" are also PC Options / Options row keys with
+             * different meanings, so on NTSC-J these labels take their own
+             * inventory-only lookup. The six box labels stay centred on the
+             * English one's centre; No./Name: are left-aligned. */
+            const char* label = LABEL_STRS[i];
+            s32         x     = LABEL_STR_POS_TABLE[i].vx;
+            if (g_GameRegion == Region_JPN)
+            {
+                const char* tr = Pc_JpnInventoryLabel(label);
+                if (tr != NULL)
+                    label = tr;
+            }
+            /* Both Arabic patches rewrote this table for their own text (the
+             * USA one as right edges, No./Name: included). */
+            if (Pc_ArDisc() == AR_DISC_USA_MANSOUR)
+                x = LABEL_STR_X_AR_USA[i];
+            else if (i < 6 && Pc_ArDisc() == AR_DISC_PAL_AHMED)
+                x = LABEL_STR_X_AR_PAL[i];
+            else if (i < 6)
+                x += (Pc_LangMenuTextWidth(LABEL_STRS[i]) - Pc_LangMenuTextWidth(Pc_LangMenuText(label))) / 2;
+            Gfx_StringSetPosition(x, LABEL_STR_POS_TABLE[i].vy);
+            Gfx_StringDraw(label, 10);
+#else
             Gfx_StringSetPosition(LABEL_STR_POS_TABLE[i].vx, LABEL_STR_POS_TABLE[i].vy);
             Gfx_StringDraw(LABEL_STRS[i], 10);
+#endif
         }
 
         Inventory_PlayerItemScroll(selectedItemId);
@@ -2030,6 +2109,10 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
     s32 idx;
 
     DVECTOR stringPos = { 208, 200 };
+#ifdef SH_PC_PORT
+    s32 stockGrow = 0;
+    s32 stockY    = 200;
+#endif
 
     char* D_80027F14[] = {
         "Can't_use_it_here.",
@@ -2045,6 +2128,10 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
         "==Use_NG==",
         "Fuel:"
     };
+
+#ifdef SH_PC_PORT
+    stringPos.vx = PC_AR_USA(112, 208);
+#endif
 
     switch (*selectedItemId)
     {
@@ -2077,6 +2164,11 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
         {
             if (i == idx)
             {
+#ifdef SH_PC_PORT
+                Gfx_StringSetPosition(PC_AR_USA((idx + 1 >= 10) ? 275 : 265,
+                                                ((idx + 1 >= 10) ? 45 : 55) + Inventory_LangGrow("No.")),
+                                      184);
+#else
                 if (idx + 1 >= 10)
                 {
                     Gfx_StringSetPosition(45, 184);
@@ -2085,6 +2177,7 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
                 {
                     Gfx_StringSetPosition(55, 184);
                 }
+#endif
 
                 Gfx_StringDrawInt(2, i + 1);
                 i = g_SavegamePtr->inventorySlotCount;
@@ -2095,13 +2188,24 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
     if (INV_ITEM_GROUP(g_Inventory_EquippedItem) == InvItemGroup_GunWeapons &&
         g_Inventory_EquippedItem != InvItemId_HyperBlaster)
     {
+#ifdef SH_PC_PORT
+        /* Centred over the gun like retail's English, label and count together. */
+        stockGrow = Inventory_LangGrow(D_80027F94[0]);
+        Gfx_StringSetPosition(PC_AR_USA(198, 122 - stockGrow / 2), 30);
+#else
         Gfx_StringSetPosition(122, 30);
+#endif
         Gfx_StringDraw(D_80027F94[0], 10);
 
         for (i = 0; i < g_SavegamePtr->inventorySlotCount; i++)
         {
             if (g_Inventory_EquippedItem == g_SavegamePtr->items[i].id_0)
             {
+#ifdef SH_PC_PORT
+                Gfx_StringSetPosition(PC_AR_USA((g_SavegamePtr->items[i].count_1 >= 10) ? 142 : 132,
+                                                ((g_SavegamePtr->items[i].count_1 >= 10) ? 178 : 188) + stockGrow - stockGrow / 2),
+                                      30);
+#else
                 if (g_SavegamePtr->items[i].count_1 >= 10)
                 {
                     Gfx_StringSetPosition(178, 30);
@@ -2110,6 +2214,7 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
                 {
                     Gfx_StringSetPosition(188, 30);
                 }
+#endif
                 Gfx_StringDrawInt(2, g_SavegamePtr->items[i].count_1);
             }
         }
@@ -2126,7 +2231,11 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
     switch (g_SavegamePtr->items[idx].id_0)
     {
         case InvItemId_Flashlight:
+#ifdef SH_PC_PORT
+            Inventory_NameRowTagPosition(stringPos.vx, D_80027F94[Game_FlashlightIsOn() ? 1 : 2], g_SavegamePtr->items[idx].id_0);
+#else
             Gfx_StringSetPosition(stringPos.vx, stringPos.vy);
+#endif
             if (!Game_FlashlightIsOn())
             {
                 Gfx_StringDraw(D_80027F94[2], 10);
@@ -2138,7 +2247,12 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
             break;
 
         case InvItemId_PocketRadio:
+#ifdef SH_PC_PORT
+            Inventory_NameRowTagPosition(stringPos.vx, D_80027F94[(g_SavegamePtr->itemToggleFlags & ItemToggleFlag_RadioOn) ? 1 : 2],
+                                         g_SavegamePtr->items[idx].id_0);
+#else
             Gfx_StringSetPosition(stringPos.vx, stringPos.vy);
+#endif
             if (g_SavegamePtr->itemToggleFlags & ItemToggleFlag_RadioOn)
             {
                 Gfx_StringDraw(D_80027F94[1], 10);
@@ -2150,7 +2264,22 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
             break;
 
         case InvItemId_HyperBlaster:
+#ifdef SH_PC_PORT
+            switch (Inventory_HyperBlasterFunctionalTest())
+            {
+                case 2:
+                    Inventory_NameRowTagPosition(stringPos.vx - 16, D_80027F94[3], g_SavegamePtr->items[idx].id_0);
+                    break;
+                case 1:
+                    Inventory_NameRowTagPosition(stringPos.vx - 16, D_80027F94[4], g_SavegamePtr->items[idx].id_0);
+                    break;
+                default:
+                    Inventory_NameRowTagPosition(stringPos.vx - 16, D_80027F94[5], g_SavegamePtr->items[idx].id_0);
+                    break;
+            }
+#else
             Gfx_StringSetPosition(stringPos.vx - 16, stringPos.vy);
+#endif
             switch (Inventory_HyperBlasterFunctionalTest())
             {
                 case 2: // If Hyper Blaster connected (Port 1) or player has unlocked it.
@@ -2176,10 +2305,21 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
         case InvItemId_HandgunBullets:
         case InvItemId_RifleShells:
         case InvItemId_ShotgunShells:
+#ifdef SH_PC_PORT
+            stockY = Inventory_NameRowTagPosition(stringPos.vx, D_80027F94[0], g_SavegamePtr->items[idx].id_0);
+#else
             Gfx_StringSetPosition(stringPos.vx, stringPos.vy);
+#endif
             Gfx_StringDraw(D_80027F94[0], 10);
             if (g_SavegamePtr->items[idx].id_0 != (u8)InvItemId_Empty)
             {
+#ifdef SH_PC_PORT
+                Gfx_StringSetPosition(PC_AR_USA((g_SavegamePtr->items[idx].count_1 >= 100) ? 60 :
+                                                (g_SavegamePtr->items[idx].count_1 >= 10)  ? 50 : 40,
+                                                (g_SavegamePtr->items[idx].count_1 >= 100) ? 260 :
+                                                (g_SavegamePtr->items[idx].count_1 >= 10)  ? 270 : 280),
+                                      stockY);
+#else
                 if (g_SavegamePtr->items[idx].count_1 >= 100)
                 {
                     Gfx_StringSetPosition(260, 200);
@@ -2192,6 +2332,7 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
                 {
                     Gfx_StringSetPosition(280, 200);
                 }
+#endif
                 Gfx_StringDrawInt(3, g_SavegamePtr->items[idx].count_1);
             }
             break;
@@ -2206,7 +2347,7 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
     {
         case 0:
             g_Inventory_ItemNameTimer++;
-            Gfx_StringSetPosition(68, 200);
+            Gfx_StringSetPosition(Inventory_ItemNameX(), 200);
             if (Gfx_StringDraw(s_ItemName(g_SavegamePtr->items[idx].id_0), g_Inventory_ItemNameTimer) == true)
             {
                 g_Inventory_ItemNameTimer   = 100;
@@ -2216,7 +2357,7 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
 
         case 1:
             g_Inventory_DescriptionRollTimer += 2;
-            Gfx_StringSetPosition(68, 200);
+            Gfx_StringSetPosition(Inventory_ItemNameX(), 200);
             Gfx_StringDraw(s_ItemName(g_SavegamePtr->items[idx].id_0), 100);
 
             if (idx == g_Inventory_SelectedItemIdx)
@@ -2224,7 +2365,11 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
                 g_Inventory_ItemNameTimer = 0;
             }
 
+#ifdef SH_PC_PORT
+            Gfx_StringSetPosition(PC_AR_USA(298, 30), 232);
+#else
             Gfx_StringSetPosition(30, 232);
+#endif
 
             if (Gfx_StringDraw(s_ItemDesc(g_SavegamePtr->items[idx].id_0), g_Inventory_DescriptionRollTimer) == true)
             {
@@ -2236,9 +2381,13 @@ void Gfx_Inventory_ItemDescriptionDraw(s32* selectedItemId) // 0x8005192C
         case 2:
         case 3:
         case 4:
-            Gfx_StringSetPosition(68, 200);
+            Gfx_StringSetPosition(Inventory_ItemNameX(), 200);
             Gfx_StringDraw(s_ItemName(g_SavegamePtr->items[idx].id_0), 100);
+#ifdef SH_PC_PORT
+            Gfx_StringSetPosition(PC_AR_USA(298, 30), 232);
+#else
             Gfx_StringSetPosition(30, 232);
+#endif
 
             switch (g_SysWork.sysStateSteps[1])
             {
@@ -3795,11 +3944,25 @@ void func_800540A4(s8 arg0) // 0x800540A4
 {
     s32 i;
     s32 j;
+#ifdef SH_PC_PORT
+    /* Both writes below go through the cached `weaponInventoryIdx`. Pointing
+     * at anything but the equipped weapon, the first one stores the loaded
+     * round count over another item's quantity (zero, for an empty gun, and
+     * the recount then deletes that item) and the second rewrites an ammo
+     * stack that is not this weapon's. Only the slot that really holds the
+     * weapon is written. */
+    s32 pcWeaponSlot = Pc_Inventory_WeaponSlot("inventory open");
 
+    if (pcWeaponSlot >= 0)
+    {
+        g_SavegamePtr->items[pcWeaponSlot].count_1 = g_SysWork.playerCombat.currentWeaponAmmo;
+    }
+#else
     if (g_SysWork.playerCombat.weaponInventoryIdx != NO_VALUE)
     {
         g_SavegamePtr->items[g_SysWork.playerCombat.weaponInventoryIdx].count_1 = g_SysWork.playerCombat.currentWeaponAmmo;
     }
+#endif
 
     /* The loop body dereferences items[weaponInventoryIdx] unguarded, unlike the
      * writeback above. With nothing equipped that index is NO_VALUE, so items[-1]
@@ -3809,7 +3972,7 @@ void func_800540A4(s8 arg0) // 0x800540A4
      * the inventory screen, which clears the index on Unequip. */
     for (i = 0;
 #ifdef SH_PC_PORT
-         g_SysWork.playerCombat.weaponInventoryIdx != NO_VALUE &&
+         pcWeaponSlot >= 0 &&
 #endif
          i < g_SavegamePtr->inventorySlotCount; i++)
     {
@@ -4117,6 +4280,7 @@ void Gfx_Items_Display(s_TmdFile* tmd, s32 displayItemIdx, s32 loadableItemIdx)
         }
         if (obj != NULL) {
             u8 modernItemId = Pc_ItemUnq_TakeRequestedItemId(loadableItemIdx);
+            Pc_ItemUnq_FixLiquidUvs(modernItemId, obj);
 
             GsLinkObject4_PC(obj, &g_Items_ItemsModelData[displayItemIdx]);
             if (modernItemId != InvItemId_Unequipped &&
@@ -4366,6 +4530,7 @@ void func_80054A04(u8 itemId) // 0x80054A04
             }
             if (_obj != NULL) {
                 D_800C3E08.id = 0;
+                Pc_ItemUnq_FixLiquidUvs(D_800AE187, _obj);
                 GsLinkObject4_PC(_obj, &D_800C3E08);
                 Pc_ModernMesh_LinkObject(Pc_ItemUnq_FromItemId(D_800AE187), &D_800C3E08);
             } else {
@@ -4599,9 +4764,27 @@ void Inventory_AddSpecialItem(u8 itemId, u8 itemCount) // 0x80054CAC
             break;
     }
 
+#ifdef SH_PC_PORT
+    {
+        /* The append slot is `inventorySlotCount`, trusted to be free. With a
+         * stale count it is not: the new item replaced a live one, or went
+         * past the array. See pc_inventory_guard.c. */
+        s32 slot = Pc_Inventory_AppendSlot(itemId, itemCount);
+
+        if (slot >= 0)
+        {
+            g_SavegamePtr->items[slot].id_0    = itemId;
+            g_SavegamePtr->items[slot].count_1 = itemCount;
+        }
+    }
+
+    g_SavegamePtr->inventorySlotCount = func_8004F190(g_SavegamePtr);
+    Pc_Inventory_LogAdded(itemId, itemCount);
+#else
     g_SavegamePtr->items[g_SavegamePtr->inventorySlotCount].id_0    = itemId;
     g_SavegamePtr->items[g_SavegamePtr->inventorySlotCount].count_1 = itemCount;
     g_SavegamePtr->inventorySlotCount                                 = func_8004F190(g_SavegamePtr);
+#endif
 }
 
 void Items_AmmoReloadCalculation(s32* currentAmmo, s32* availableAmmo, u8 gunIdx) // 0x80054FC0

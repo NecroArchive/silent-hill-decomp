@@ -11,6 +11,7 @@ _Static_assert(PC_MODERN_ATTRIBUTE_COUNT <= 8, "modern layout exceeds GLES2 attr
 
 static GLuint s_modernVertexArray;
 static GLuint s_modernVertexBuffer;
+static GLuint s_modernIndexBuffer;
 
 void Pc_ModernVertex_Upload(const struct GrModernVertex* vertices, int count)
 {
@@ -31,20 +32,43 @@ void Pc_ModernVertex_Upload(const struct GrModernVertex* vertices, int count)
         glGenVertexArrays(1, &s_modernVertexArray);
         glBindVertexArray(s_modernVertexArray);
         glBindBuffer(GL_ARRAY_BUFFER, s_modernVertexBuffer);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(GrModernVertex) * MAX_VERTEX_BUFFER_SIZE, NULL, GL_DYNAMIC_DRAW);
         for (i = 0; i < PC_MODERN_ATTRIBUTE_COUNT; i++)
         {
             glEnableVertexAttribArray(i);
             glVertexAttribPointer(i, sizes[i], types[i], i == a_color ? GL_TRUE : GL_FALSE,
                                   sizeof(GrModernVertex), (const void*)offsets[i]);
         }
+        /* Outside the GLES2 eight: the shaders already declare twelve
+         * attributes, so any context that runs them has these slots too. */
+        glEnableVertexAttribArray(a_skinNormal);
+        glVertexAttribPointer(a_skinNormal, 4, GL_FLOAT, GL_FALSE, sizeof(GrModernVertex),
+                              (const void*)offsetof(GrModernVertex, snx));
+        glEnableVertexAttribArray(a_skinTangent);
+        glVertexAttribPointer(a_skinTangent, 4, GL_FLOAT, GL_FALSE, sizeof(GrModernVertex),
+                              (const void*)offsetof(GrModernVertex, stx));
     }
     else
     {
         glBindVertexArray(s_modernVertexArray);
         glBindBuffer(GL_ARRAY_BUFFER, s_modernVertexBuffer);
     }
-    glBufferSubData(GL_ARRAY_BUFFER, 0, count * sizeof(*vertices), vertices);
+    /* Fresh storage for every upload. Rewritten in place, the buffer is still
+     * being read by the frame's earlier draws, and mobile GPUs then wait for
+     * them or copy the whole buffer, once per draw: a skinned character is a
+     * draw per material, and took Android from 60 fps to 20. */
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)count * sizeof(*vertices), vertices, GL_STREAM_DRAW);
+}
+
+void Pc_ModernVertex_UploadIndices(const unsigned int* indices, int count)
+{
+    /* The element binding is VAO state, so it lands on the modern VAO that
+     * Pc_ModernVertex_Upload left bound and never on the frame's own. */
+    if (s_modernVertexArray == 0 || indices == NULL || count <= 0)
+        return;
+    if (s_modernIndexBuffer == 0)
+        glGenBuffers(1, &s_modernIndexBuffer);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s_modernIndexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)count * sizeof(*indices), indices, GL_STREAM_DRAW);
 }
 
 int Pc_ModernVertex_UploadExact(struct GrModernVertex* vertices,

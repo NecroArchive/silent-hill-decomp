@@ -10,25 +10,36 @@
  * classic camera, but NOT in TPS/OTS/FPS where the pointer is captured for
  * look. See control_style.c for the capture logic.
  *
- * Puzzles: every free-cursor puzzle (piano, plate, door panels, alert door,
- * map pan) integrates the left analog stick, draws through Gfx_CursorDraw, and
- * confirms with the `enter` bind. We detect one is on screen via Gfx_CursorDraw
- * and inject mouse motion into the stick + a click into the controller, so the
- * puzzle's own cursor follows the mouse with no per-puzzle code.
+ * Puzzles: every free-cursor puzzle (piano, plate, elevator, door panels)
+ * integrates the left analog stick into a cursor position, draws through
+ * Gfx_CursorDraw, and confirms with the `enter` bind. Each one calls
+ * Pc_MouseCursor_PuzzleOverride between its stick integration and its clamp,
+ * which puts the cursor exactly under the mouse pointer like the menus do, or
+ * moves it by a DualShock 4 / DualSense touchpad drag like a trackpad;
+ * Gfx_CursorDraw tells us one is on screen so clicks (and a touchpad press)
+ * land as enter/cancel.
  *
  * Menu: the title menu is discrete row-selection, so we hit-test the mouse
  * against the row bands, drive the selection on hover, and confirm on click. */
 
 /* Once per frame from MainLoop, after the controller is built and after
  * Pc_ControlStyleUpdate. Polls the mouse; if a cursor puzzle is on screen,
- * injects its motion + click into g_Controller0. */
+ * injects its click into g_Controller0. */
 void Pc_MouseCursor_FrameUpdate(void);
 
 /* Called from Gfx_CursorDraw: a cursor-driven puzzle drew its cursor this frame
- * at (curX, curY) in framebuffer centre-origin pixels. Arms the puzzle mouse
- * servo for the next few frames and records the cursor position so the servo can
- * steer it to the mouse pointer. */
+ * at (curX, curY) in framebuffer centre-origin pixels. Arms puzzle click
+ * injection (and Pc_MouseCursor_PuzzleActive) for the next few frames, and if
+ * the puzzle's clamp held the cursor short of the mouse, warps the OS pointer
+ * back onto it so the pointer can't drift past the puzzle's bounds. */
 void Pc_MouseCursor_NoteCursorDrawn(int curX, int curY);
+
+/* Called by each cursor puzzle just before it adds the stick to its cursor.
+ * While the mouse owns the cursor, overwrites both Q12 positions (framebuffer
+ * centre-origin px) with the point under the mouse pointer; while the touchpad
+ * owns it, adds this frame's finger drag. Whichever of stick, mouse and touchpad
+ * moved last owns the cursor. */
+void Pc_MouseCursor_PuzzleOverride(int* cursorX, int* cursorY);
 
 /* Hit-test a vertical list of menu rows drawn at y = baseY + i*stepY (top-left
  * 320x240 coords, as Gfx_StringSetPosition uses). Returns the hovered row index
@@ -40,6 +51,12 @@ int Pc_MouseCursor_MenuRowHover(int baseY, int stepY, int count, unsigned int vi
 /* 1 if the mouse moved this frame — use to avoid an idle mouse fighting the
  * keyboard/pad for the menu selection. */
 int Pc_MouseCursor_Moved(void);
+
+/* 1 if the mouse or a finger was used since the previous frame (a move, a
+ * button, the wheel, a touch), whether or not the menu cursor is on and
+ * even while gameplay has the mouse captured. The title's idle timer and the
+ * attract demo treat it as the player being there. */
+int Pc_MouseCursor_PointerActive(void);
 
 /* Raw pointer position in the text-authoring space (the coordinates
  * Gfx_StringSetPosition takes). Returns 0 (outputs untouched) when the cursor
@@ -63,23 +80,29 @@ int Pc_MouseCursor_RightClicked(void);
  * adjust the hovered value row / scroll lists. */
 int Pc_MouseCursor_WheelStep(void);
 
+/* Every wheel notch since the last frame, signed (+ = up). WheelStep merges
+ * notches that land inside its 2-frame latch, which makes a fast spin feel
+ * dead in a long list. */
+int Pc_MouseCursor_WheelNotches(void);
+
+/* The pad bits (ControllerFlag_*) the mouse is producing right now through
+ * mouse binds (key_cross = Mouse1 and the like), d-pad bits mirrored onto the
+ * left-stick ones. Panels that handle the mouse themselves drop these from the
+ * pad flags they read, or one click acts twice. */
+unsigned int Pc_MouseCursor_BoundPadBits(void);
+
 /* 1 while a free-cursor puzzle is on screen. control_style.c releases the TPS/OTS
  * mouse capture when this is set, so a cursor puzzle always gets the pointer
  * regardless of the active camera. */
 int Pc_MouseCursor_PuzzleActive(void);
 
-/* Draw the mouse cursor sprite at the current pointer position. Call during a
- * menu's render (needs the 2D packet buffer + ordering table set up). */
-void Pc_MouseCursor_Draw(void);
+/* A screen that wants the pointer calls this during its render, every frame it
+ * should show. The GL panels (Quick Options, bind panel, Yes/No box) show it
+ * while open without asking. */
+void Pc_MouseCursor_Show(void);
 
-/* The arrow sprite as 32x32 RGBA (alpha 0 where the PSX texel is transparent),
- * decoded from VRAM. For overlays that composite ABOVE the PSX frame and so must
- * draw the cursor themselves. Returns 0 if BG_ETC is not in VRAM yet. */
-int  Pc_MouseCursor_SpriteRgba(unsigned char* outRgba32x32);
-
-/* Where that sprite goes for a GL overlay: the cursor rect in viewport pixels
- * (origin bottom-left, y up) for a viewport of vpW x vpH, sized to match the
- * PSX-drawn cursor. Returns 0 when the cursor is hidden / off-picture. */
-int  Pc_MouseCursor_GlRect(float vpW, float vpH, float* outX, float* outY, float* outW, float* outH);
+/* Draws the pointer, if shown this frame, above the game picture and every PC
+ * panel. Once per frame, last, from the post-capture overlay hook. */
+void Pc_MouseCursor_GlDraw(void);
 
 #endif /* PC_MOUSE_CURSOR_H */

@@ -40,10 +40,86 @@
 /* Emitter-azimuth side-channel, armed in Vc_StereoBalanceGet (vc_util.c) by
  * the positional-SFX wrappers on this same call chain. Every key-on/update
  * entry below claims-and-clears it so no unrelated sound inherits an angle. */
-extern s32  g_Pc_SfxAzimuth, g_Pc_SfxAzimuthValid;
-extern void PsyX_SPUAL_SetNextKeyOnAzimuth(int azimuthQ12);
-extern void PsyX_SPUAL_ClearNextKeyOnAzimuth(void);
-extern void PsyX_SPUAL_SetVoiceAzimuth(int voiceIdx, int azimuthQ12);
+extern s32     g_Pc_SfxAzimuth, g_Pc_SfxElevation, g_Pc_SfxAzimuthValid;
+extern VECTOR3 g_Pc_SfxWorldPos;
+extern int     Pc_Audio_ProjectBearing(const VECTOR3* soundPos, s32* outAzQ12, s32* outElQ12);
+extern void    PsyX_SPUAL_SetNextKeyOnAzimuth(int azimuthQ12);
+extern void    PsyX_SPUAL_SetNextKeyOnBearing(int azimuthQ12, int elevationQ12);
+extern void    PsyX_SPUAL_ClearNextKeyOnAzimuth(void);
+extern void    PsyX_SPUAL_SetVoiceAzimuth(int voiceIdx, int azimuthQ12);
+extern void    PsyX_SPUAL_SetVoiceBearing(int voiceIdx, int azimuthQ12, int elevationQ12);
+
+/* One-shot SFX otherwise keep their key-on bearing across fixed-camera cuts and
+ * quick-turns; startAddr guards against touching a voice later reused by BGM. */
+typedef struct
+{
+    u8      active;
+    u_long  startAddr;
+    VECTOR3 worldPos;
+} PcVoiceTrack;
+
+static PcVoiceTrack s_PcVoiceTrack[24];
+
+static void Pc_VoiceTrack_ClearAll(void)
+{
+    s32 i;
+    for (i = 0; i < 24; i++)
+    {
+        s_PcVoiceTrack[i].active = 0;
+    }
+}
+
+static void Pc_VoiceTrack_Set(s32 voiceIdx, int positional, const VECTOR3* worldPos, u_long startAddr)
+{
+    if (voiceIdx < 0 || voiceIdx >= 24)
+    {
+        return;
+    }
+    if (!positional || !worldPos)
+    {
+        s_PcVoiceTrack[voiceIdx].active = 0;
+        return;
+    }
+    s_PcVoiceTrack[voiceIdx].active    = 1;
+    s_PcVoiceTrack[voiceIdx].startAddr = startAddr;
+    s_PcVoiceTrack[voiceIdx].worldPos  = *worldPos;
+}
+
+void Pc_Audio_UpdateTrackedVoices(void)
+{
+    s32 i;
+
+    for (i = 0; i < 24; i++)
+    {
+        SpuVoiceAttr attr;
+        s32          az = 0;
+        s32          el = 0;
+
+        if (!s_PcVoiceTrack[i].active)
+        {
+            continue;
+        }
+        if (!SpuGetKeyStatus(1u << i))
+        {
+            s_PcVoiceTrack[i].active = 0;
+            continue;
+        }
+
+        attr.voice = 1u << i;
+        attr.addr  = 0;
+        SpuGetVoiceAttr(&attr);
+        if (attr.addr != s_PcVoiceTrack[i].startAddr)
+        {
+            s_PcVoiceTrack[i].active = 0;
+            continue;
+        }
+
+        if (Pc_Audio_ProjectBearing(&s_PcVoiceTrack[i].worldPos, &az, &el))
+        {
+            PsyX_SPUAL_SetVoiceBearing(i, az, el);
+        }
+    }
+}
 #endif
 
 // ========================================
@@ -55,6 +131,22 @@ static s_800C15F0 D_800C15F0[4];
 
 /** @brief `e_SfxId` | Stores the index of the currently playing SFX. */
 static u16 g_AudioPlayingIdxList[24];
+
+#ifdef SH_PC_PORT
+/* The positional-loop sustain in 3d_audio.c needs to know whether a sfx still
+ * owns a voice. The list stays private to this file. */
+bool Pc_Sd_SfxHasVoice(u16 sfxId)
+{
+    s32 i;
+
+    for (i = 0; i < (s32)ARRAY_SIZE(g_AudioPlayingIdxList); i++)
+    {
+        if (g_AudioPlayingIdxList[i] == sfxId)
+            return true;
+    }
+    return false;
+}
+#endif
 
 /** @brief Stores the pitch of currently playing SFX.
 * Shares the same index of where the SFX is stored in `g_AudioPlayingIdxList`.
@@ -471,18 +563,21 @@ u8 Sd_PlaySfx(u16 sfxId, q0_7 balance, u8 vol) // 0x80046048
     }
 
 #ifdef SH_PC_PORT
+    int     pcPosValid = g_Pc_SfxAzimuthValid;
+    VECTOR3 pcWorldPos = g_Pc_SfxWorldPos;
+
     /* Temporary: log every SPU SFX play so a looping sound (e.g. the good+
      * ending's stuck Cybil-grunt / boss-attack loops) can be identified by id
      * and given an explicit Sd_SfxStop on PC (no SPU voice-stealing here). */
     SH_DBG("[SFX] Sd_PlaySfx: sfxId=%d (Sfx_Base+%d) vol=%d", sfxId, sfxId - Sfx_Base, vol);
 
-    /* Hand the emitter azimuth (latched by Vc_StereoBalanceGet on this same
+    /* Hand the emitter bearing (latched by Vc_StereoBalanceGet on this same
      * call chain) to PsyCross for the voice about to key on. Claim-and-clear
      * unconditionally so a sound played with no positional source (UI beeps,
      * SD_Call band 5/6) never inherits a stale angle. */
-    if (g_Pc_SfxAzimuthValid)
+    if (pcPosValid)
     {
-        PsyX_SPUAL_SetNextKeyOnAzimuth(g_Pc_SfxAzimuth);
+        PsyX_SPUAL_SetNextKeyOnBearing(g_Pc_SfxAzimuth, g_Pc_SfxElevation);
     }
     else
     {
@@ -563,6 +658,7 @@ u8 Sd_PlaySfx(u16 sfxId, q0_7 balance, u8 vol) // 0x80046048
         SpuGetVoiceAttr(&attr);
 
 #ifdef SH_PC_PORT
+        Pc_VoiceTrack_Set(g_Sd_VabPlayingInfo.audioVabIdx, pcPosValid, &pcWorldPos, attr.addr);
         /* Playing as one of the women: lift the pitch of HARRY'S OWN VOICE so it
          * matches the body. Only the eight ids below — his hurt cries, death
          * screams, landing grunt and low-HP breathing — every one of which owns
@@ -614,12 +710,14 @@ void Sd_SfxAttributesUpdate(u16 sfxId, q0_7 balance, u8 vol, s8 pitch) // 0x8004
     s32          voiceIdx;
     s32          i;
 #ifdef SH_PC_PORT
-    /* Claim the azimuth latch into locals AT ENTRY so every early return
+    /* Claim the bearing latch into locals AT ENTRY so every early return
      * (sfx not playing, voiceIdx < 0) still consumes it — a leaked latch
      * would mistag the next unrelated sound. The radio-restart paths re-arm
      * the global before delegating to Sd_PlaySfx. */
-    s32 pcAzimuth      = g_Pc_SfxAzimuth;
-    s32 pcAzimuthValid = g_Pc_SfxAzimuthValid;
+    s32     pcAzimuth      = g_Pc_SfxAzimuth;
+    s32     pcElevation    = g_Pc_SfxElevation;
+    VECTOR3 pcWorldPos     = g_Pc_SfxWorldPos;
+    s32     pcAzimuthValid = g_Pc_SfxAzimuthValid;
 
     g_Pc_SfxAzimuthValid = 0;
 #endif
@@ -647,7 +745,12 @@ void Sd_SfxAttributesUpdate(u16 sfxId, q0_7 balance, u8 vol, s8 pitch) // 0x8004
          * npc_main.c never fires. Detect the stopped state here and restart the
          * voice so the radio static is audible. */
         if (!SpuGetKeyStatus(attr.voice)) {
-            if (pcAzimuthValid) { g_Pc_SfxAzimuth = pcAzimuth; g_Pc_SfxAzimuthValid = 1; }
+            if (pcAzimuthValid) {
+                g_Pc_SfxAzimuth      = pcAzimuth;
+                g_Pc_SfxElevation    = pcElevation;
+                g_Pc_SfxWorldPos     = pcWorldPos;
+                g_Pc_SfxAzimuthValid = 1;
+            }
             Sd_PlaySfx(sfxId, 0, 0);
             return;
         }
@@ -659,7 +762,12 @@ void Sd_SfxAttributesUpdate(u16 sfxId, q0_7 balance, u8 vol, s8 pitch) // 0x8004
         attr.voice = 1 << 23;
 #ifdef SH_PC_PORT
         if (!SpuGetKeyStatus(attr.voice)) {
-            if (pcAzimuthValid) { g_Pc_SfxAzimuth = pcAzimuth; g_Pc_SfxAzimuthValid = 1; }
+            if (pcAzimuthValid) {
+                g_Pc_SfxAzimuth      = pcAzimuth;
+                g_Pc_SfxElevation    = pcElevation;
+                g_Pc_SfxWorldPos     = pcWorldPos;
+                g_Pc_SfxAzimuthValid = 1;
+            }
             Sd_PlaySfx(sfxId, 0, 0);
             return;
         }
@@ -749,11 +857,16 @@ void Sd_SfxAttributesUpdate(u16 sfxId, q0_7 balance, u8 vol, s8 pitch) // 0x8004
     }
 
     /* Live positional update (radio proximity, looped ambience): hand the
-     * azimuth claimed at entry to the voice before the volume write below
-     * repositions it. */
+     * 3D bearing claimed at entry to the voice before the volume write below
+     * repositions it, and refresh the tracked world position. */
     if (pcAzimuthValid)
     {
-        PsyX_SPUAL_SetVoiceAzimuth(voiceIdx, pcAzimuth);
+        SpuVoiceAttr curAttr;
+        curAttr.voice = 1u << voiceIdx;
+        curAttr.addr  = 0;
+        SpuGetVoiceAttr(&curAttr);
+        PsyX_SPUAL_SetVoiceBearing(voiceIdx, pcAzimuth, pcElevation);
+        Pc_VoiceTrack_Set(voiceIdx, 1, &pcWorldPos, curAttr.addr);
     }
 #endif
 
@@ -773,12 +886,15 @@ void func_80046620(u16 sfxId, q0_7 balance, u8 vol, s8 pitch) // 0x80046620
     }
 
 #ifdef SH_PC_PORT
+    int     pcPosValid = g_Pc_SfxAzimuthValid;
+    VECTOR3 pcWorldPos = g_Pc_SfxWorldPos;
+
     /* Same claim as Sd_PlaySfx: this is the third key-on entry (footsteps,
      * melee via func_8005DD44) — without it every movement sound left the
-     * azimuth latch armed for the next unrelated sound to inherit. */
-    if (g_Pc_SfxAzimuthValid)
+     * bearing latch armed for the next unrelated sound to inherit. */
+    if (pcPosValid)
     {
-        PsyX_SPUAL_SetNextKeyOnAzimuth(g_Pc_SfxAzimuth);
+        PsyX_SPUAL_SetNextKeyOnBearing(g_Pc_SfxAzimuth, g_Pc_SfxElevation);
     }
     else
     {
@@ -833,6 +949,20 @@ void func_80046620(u16 sfxId, q0_7 balance, u8 vol, s8 pitch) // 0x80046620
 
     g_Sd_VabPlayingInfo.audioVabIdx = SdUtKeyOn(g_Sd_VabPlayingInfo.typeIdx, g_Sd_VabPlayingInfo.progIdx, g_Sd_VabPlayingInfo.toneIdx, g_Sd_VabPlayingInfo.noteIdx, g_Sd_VabPlayingInfo.pitch,
                                                   Sd_GetVolSe(g_Sd_VabPlayingInfo.volumeLeft), Sd_GetVolSe(g_Sd_VabPlayingInfo.volumeRight));
+#ifdef SH_PC_PORT
+    if (g_Sd_VabPlayingInfo.audioVabIdx < 24)
+    {
+        SpuVoiceAttr curAttr;
+        curAttr.voice = 1u << g_Sd_VabPlayingInfo.audioVabIdx;
+        curAttr.addr  = 0;
+        SpuGetVoiceAttr(&curAttr);
+        Pc_VoiceTrack_Set(g_Sd_VabPlayingInfo.audioVabIdx, pcPosValid, &pcWorldPos, curAttr.addr);
+    }
+    else
+    {
+        PsyX_SPUAL_ClearNextKeyOnAzimuth();
+    }
+#endif
 }
 
 void Sd_LastSfxStop(void) // 0x800468EC
@@ -884,6 +1014,9 @@ void Sd_AllSfxStop(void) // 0x800469AC
     {
         SdUtKeyOffV(i);
     }
+#ifdef SH_PC_PORT
+    Pc_VoiceTrack_ClearAll();
+#endif
 }
 
 void Sd_AllSfxWithRRStop(void) // 0x800469E8
@@ -894,6 +1027,9 @@ void Sd_AllSfxWithRRStop(void) // 0x800469E8
     {
         SdUtKeyOffVWithRROff(i);
     }
+#ifdef SH_PC_PORT
+    Pc_VoiceTrack_ClearAll();
+#endif
 }
 
 // ========================================
@@ -1059,6 +1195,9 @@ void Sd_XaAudioPlayTaskAdd(u16 sfx) // 0x80046D3C
 
     if (g_XaItemData[g_Sd_AudioWork.xaAudioIdxCheck_2].xaFileIdx_0 != 0)
     {
+#ifdef SH_PC_PORT
+        Pc_XaSeek_PlayRequest(g_Sd_AudioWork.xaAudioIdxCheck_2);
+#endif
         D_800C37DC         = true;
         D_800C1688.field_8 = VSync(SyncMode_Count);
         D_800C1688.field_4 = 0;
@@ -1219,6 +1358,9 @@ void Sd_XaPreLoadAudioTaskAdd(s32 xaIdx) // 0x800472BC
 {
     g_Sd_AudioWork.xaAudioIdxCheck_2 = xaIdx & 0xFFF;
     D_800C37DC                       = true;
+#ifdef SH_PC_PORT
+    Pc_XaSeek_PreloadRequest(g_Sd_AudioWork.xaAudioIdxCheck_2);
+#endif
 
     if (g_Sd_AudioWork.xaAudioIdx_4 != 0)
     {
@@ -1313,6 +1455,9 @@ void Sd_XaAudioStopTaskAdd(void) // 0x8004760C
 {
     Sd_TaskPoolAdd(2);
     g_Sd_AudioWork.isXaNotPlaying_16 = true;
+#ifdef SH_PC_PORT
+    Pc_XaSeek_StopRequest();
+#endif
 }
 
 void Sd_XaAudioStop(void) // 0x80047634
@@ -1419,6 +1564,15 @@ void Sd_TaskPoolAdd(u8 task) // 0x800478DC
     static s32 i;
     static s32 y;
 
+#ifdef SH_PC_PORT
+    /* The voice tasks reach the seek model through their requests, which know
+     * the line. Everything else in the queue delays a line just the same. */
+    if (task != 1 && task != 2 && task != 6)
+    {
+        Pc_XaSeek_TaskAdd(task, gSDVolConfig.volumeBgm_8, g_Sd_AudioWork.lastVabAudioLoadedIdx_8);
+    }
+#endif
+
     // If `task` is 2, shift field next to element containing value that matches 1 in `g_Sd_TaskPool`.
     if (task == 2)
     {
@@ -1504,6 +1658,9 @@ void Sd_SetReverbEnable(s32 mode) // 0x80047AFC
 
 void Sd_VabLoad_TaskAdd(s32 cmd) // 0x80047B24
 {
+#ifdef SH_PC_PORT
+    Pc_XaSeek_StopIfActive();
+#endif
     if (g_Sd_AudioWork.xaAudioIdx_4 != 0)
     {
         Sd_TaskPoolAdd(2);
@@ -1791,6 +1948,9 @@ void Sd_KdtLoad_TaskAdd(u16 songIdx) // 0x80048244
         return;
     }
 
+#ifdef SH_PC_PORT
+    Pc_XaSeek_StopIfActive();
+#endif
     if (g_Sd_AudioWork.xaAudioIdx_4 != 0)
     {
         Sd_TaskPoolAdd(2);
@@ -1919,6 +2079,41 @@ void func_800485C0(s32 idx) // 0x800485C0
 
 #define CD_ERROR_LIMIT 600 // Matches value used in beatmania `FSCD.C`.
 
+#ifdef SH_PC_PORT
+/* The XA volume Sd_XaAudioPlay's Initialize state picks for a line; the PC
+ * skips that state machine, and the seek model needs it to size the next
+ * stop task's fade-out. */
+static int Pc_XaLineVolume(u16 xaIdx)
+{
+    switch (xaIdx)
+    {
+        case 53:
+        case 56:
+        case 596:
+        case 597:
+        case 598:
+        case 600:
+        case 602:
+        case 612:
+        case 614:
+        case 620:
+        case 657:
+        case 606:
+            return Sd_GetVolSe(84);
+
+        case 723:
+        case 725:
+            return 50;
+
+        case 724:
+            return 40;
+
+        default:
+            return 84;
+    }
+}
+#endif
+
 void Sd_TaskPoolExecute(void) // 0x800485D8
 {
     g_Sd_CurrentTask = g_Sd_TaskPool[0];
@@ -1930,6 +2125,7 @@ void Sd_TaskPoolExecute(void) // 0x800485D8
             prevTask = g_Sd_CurrentTask;
         }
     }
+    Pc_XaSeek_Frame();
 #endif
     switch (g_Sd_CurrentTask)
     {
@@ -1944,6 +2140,7 @@ void Sd_TaskPoolExecute(void) // 0x800485D8
              * and XaLoadState_EnableAudio re-setting xaAudioIdx_4. Lets the
              * Stop-then-Play sequence in Sd_XaAudioPlayTaskAdd work correctly
              * even when Stop fully clears the streaming-state flags. */
+            Pc_XaSeek_OnPlayTask(g_Sd_AudioWork.xaAudioIdxCheck_2, Pc_XaLineVolume(g_Sd_AudioWork.xaAudioIdxCheck_2));
             XaPlayer_Play(g_Sd_AudioWork.xaAudioIdxCheck_2);
             if (PcAudioConfig_UsesSoftwareSpu())
                 SdSetSerialAttr(0, 0, 1);
@@ -1969,7 +2166,23 @@ void Sd_TaskPoolExecute(void) // 0x800485D8
             break;
 
         case 6:
+#ifdef SH_PC_PORT
+            {
+                /* The seek model replays this task's seek on the console's
+                 * clock. The port's own runs at once, and would put the head
+                 * the model reads at the clip before the model's seek set off. */
+                extern int      g_PsxCdHeadLba;
+                extern unsigned g_PsxCdHeadEpoch;
+                const int       headLba   = g_PsxCdHeadLba;
+                const unsigned  headEpoch = g_PsxCdHeadEpoch;
+
+                Sd_XaPreLoadAudio();
+                g_PsxCdHeadLba   = headLba;
+                g_PsxCdHeadEpoch = headEpoch;
+            }
+#else
             Sd_XaPreLoadAudio();
+#endif
             break;
 
         case 7:
@@ -1981,6 +2194,15 @@ void Sd_TaskPoolExecute(void) // 0x800485D8
             break;
 
         default:
+        {
+#ifdef SH_PC_PORT
+            /* As for task 6: the seek model reads these files on the
+             * console's clock and moves the head it keeps itself. */
+            extern int      g_PsxCdHeadLba;
+            extern unsigned g_PsxCdHeadEpoch;
+            const int       headLba   = g_PsxCdHeadLba;
+            const unsigned  headEpoch = g_PsxCdHeadEpoch;
+#endif
             if (g_Sd_CurrentTask >= 160)
             {
                 Sd_VabLoad();
@@ -1993,7 +2215,12 @@ void Sd_TaskPoolExecute(void) // 0x800485D8
             {
                 Sd_TaskPoolUpdate();
             }
+#ifdef SH_PC_PORT
+            g_PsxCdHeadLba   = headLba;
+            g_PsxCdHeadEpoch = headEpoch;
+#endif
             break;
+        }
     }
 
     if (g_Sd_AudioWork.xaAudioIdx_4 != 0)

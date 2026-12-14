@@ -21,10 +21,12 @@
 #include "main/fsqueue.h"
 
 #ifdef SH_PC_PORT
+#include "pc_config.h"
 static s32 Camera_Distance2dGet(const VECTOR3* pos);
 extern int g_DebugAnimKfView;
 extern int g_DebugViewNpcSlot;
 void Pc_KeyframeViewerPoseNpc(s_AnmHeader* anmHdr, GsCOORDINATE2* boneCoords);
+#include "pc_pick.h"
 #endif
 
 void Savegame_EnemyStateUpdate(s_SubCharacter* chara) // 0x80037DC4
@@ -89,6 +91,30 @@ void func_80037E78(s_SubCharacter* chara) // 0x80037E78
         chara->flags |= CharaFlag_Dead;
     }
 }
+
+#ifdef SH_PC_PORT
+/* Per-slot post-spawn cooldown (see the spawn gate below). File scope so a
+ * new game, a loaded save or an attract demo starts with none pending: PSX has
+ * no such timer, and a leftover count from the last visit delayed that map's
+ * first spawn by however long it still had to run, so the same demo played
+ * differently after another one. */
+static u32 s_PcSlotSpawnCooldown[64];
+
+/* First-tick stateStep latches of Game_NpcUpdate. Kept per map visit, not per
+ * session, so the first enemy of a visit is treated the same however many
+ * visits came before. */
+static bool s_PcCherylInitDone;
+static u8   s_PcSpawnInitDone[3];
+static u8   s_PcLastInitCharaId[3] = { 0xFF, 0xFF, 0xFF };
+
+void Pc_NpcSpawnCooldownReset(void)
+{
+    memset(s_PcSlotSpawnCooldown, 0, sizeof(s_PcSlotSpawnCooldown));
+    s_PcCherylInitDone = false;
+    memset(s_PcSpawnInitDone, 0, sizeof(s_PcSpawnInitDone));
+    memset(s_PcLastInitCharaId, 0xFF, sizeof(s_PcLastInitCharaId));
+}
+#endif
 
 void Game_NpcRoomInitSpawn(bool cond) // 0x80037F24
 {
@@ -280,7 +306,14 @@ void Game_NpcRoomInitSpawn(bool cond) // 0x80037F24
          * original 600-tick value was suppressing town enemies way more
          * than the original game. Despawn still works to clear the slot;
          * the cooldown just prevents the immediate respawn race. */
-        static u32 _slotSpawnCooldown[64] = { 0 };
+        u32* _slotSpawnCooldown = s_PcSlotSpawnCooldown;
+        /* A demo replays input against the original game: its spawns must
+         * follow the PSX rule (no cooldown, the 20..22 ring in the fog) or the
+         * enemies arrive at other times and places than the recording met. */
+        const int pcDemo = (g_SysWork.sysFlags & SysFlag_DemoActive) != 0;
+        if (pcDemo) {
+            _slotSpawnCooldown[i] = 0;
+        }
         if (_slotSpawnCooldown[i] > 0) {
             _slotSpawnCooldown[i]--;
         }
@@ -304,10 +337,20 @@ void Game_NpcRoomInitSpawn(bool cond) // 0x80037F24
             curCharaSpawn->flags != 0 &&
             g_SavegamePtr->gameDifficulty >= curCharaSpawn->gameDifficultyMin &&
             func_8008F914(curCharaSpawn->positionX, curCharaSpawn->positionZ) &&
+#ifdef SH_PC_PORT
+            /* The PSX spawn ring (20..22u) sits inside the fog. With the fog
+             * thinned the ring is in plain sight, so spawn anywhere out of the
+             * camera's view instead, nearer or further than the ring. */
+            ((Pc_LongViewActive() && !pcDemo)
+                 ? (!Math_Distance2dCheck(&g_SysWork.playerWork.player.position, pos, Q12(30.0f)) &&
+                    (!cond || (Math_Distance2dCheck(&g_SysWork.playerWork.player.position, pos, Q12(12.0f)) &&
+                               !Pc_WorldPointInView(curCharaSpawn->positionX, curCharaSpawn->positionZ))))
+                 : (!Math_Distance2dCheck(&g_SysWork.playerWork.player.position, pos, Q12(22.0f)) &&
+                    (!cond || Math_Distance2dCheck(&g_SysWork.playerWork.player.position, pos, Q12(20.0f)))))
+            && _slotSpawnCooldown[i] == 0
+#else
             !Math_Distance2dCheck(&g_SysWork.playerWork.player.position, pos, Q12(22.0f)) &&
             (!cond || Math_Distance2dCheck(&g_SysWork.playerWork.player.position, pos, Q12(20.0f)))
-#ifdef SH_PC_PORT
-            && _slotSpawnCooldown[i] == 0
 #endif
             )
         {
@@ -606,7 +649,17 @@ void Game_NpcUpdate(void) // 0x80038354
 
                 new_var = temp_t3;
 
+#ifdef SH_PC_PORT
+                /* Thinned fog: despawn only out of view, and alive ones further
+                 * out than the 30u spawn reach. 80u frees the slot regardless. */
+                if (Pc_LongViewActive()
+                        ? (new_var > SQUARE(80) ||
+                           (new_var > ((var_t5 == 0 && npc->health < Q12(0.0f)) ? SQUARE(24) : SQUARE(48)) &&
+                            !Pc_WorldPointInView(npc->position.vx, npc->position.vz)))
+                        : (new_var > ((var_t5 == 0 && npc->health < Q12(0.0f)) ? SQUARE(24) : SQUARE(40))))
+#else
                 if (new_var > ((var_t5 == 0 && npc->health < Q12(0.0f)) ? SQUARE(24) : SQUARE(40)))
+#endif
                 {
                     npc->model.charaId = Chara_None;
                     SysWork_NpcFlagClear(k);
@@ -622,9 +675,18 @@ void Game_NpcUpdate(void) // 0x80038354
                     continue;
                 }
 
+#ifdef SH_PC_PORT
+                /* The 15u hide is the fog's edge; past it a thinned fog would
+                 * show monsters blinking out mid-street. */
+                if (!Pc_LongViewActive() &&
+                    ((g_SysWork.field_2388.field_154.effectsInfo_0.field_0.s_field_0.field_0 & 0x2 && temp_t3 > SQUARE(15)) ||
+                     (!(g_SysWork.field_2388.field_154.effectsInfo_0.field_0.s_field_0.field_0 & 0x2) &&
+                      Camera_Distance2dGet(&npc->position) > SQUARE(15))))
+#else
                 if ((g_SysWork.field_2388.field_154.effectsInfo_0.field_0.s_field_0.field_0 & 0x2 && temp_t3 > SQUARE(15)) ||
                     (!(g_SysWork.field_2388.field_154.effectsInfo_0.field_0.s_field_0.field_0 & 0x2) &&
                      Camera_Distance2dGet(&npc->position) > SQUARE(15)))
+#endif
                 {
                     npc->model.anim.flags &= ~AnimFlag_Visible;
                 }
@@ -689,6 +751,10 @@ void Game_NpcUpdate(void) // 0x80038354
                     {
                         /* Keep render-only NPCs alive even while ANM is still loading. */
                         if (animLoaded && (npc->model.anim.flags & AnimFlag_Visible)) {
+#ifdef SH_PC_PORT
+                            Pc_Pick_CharaPreDraw(npc, (int)(npc - g_SysWork.npcs),
+                                                 g_CharaModelAnimsData[animDataInfoIdx].boneCoords);
+#endif
                             func_8003DA9C(npc->model.charaId,
                                           g_CharaModelAnimsData[animDataInfoIdx].boneCoords,
                                           1, npc->timer_C6,
@@ -751,6 +817,10 @@ void Game_NpcUpdate(void) // 0x80038354
                             statueBc->coord.t[2] = Q12_TO_Q8(npc->position.vz);
                             statueBc->flg = 0;
                         }
+#ifdef SH_PC_PORT
+                        Pc_Pick_CharaPreDraw(npc, (int)(npc - g_SysWork.npcs),
+                                             g_CharaModelAnimsData[animDataInfoIdx].boneCoords);
+#endif
                         func_8003DA9C(npc->model.charaId,
                                       g_CharaModelAnimsData[animDataInfoIdx].boneCoords,
                                       1, npc->timer_C6,
@@ -762,12 +832,19 @@ void Game_NpcUpdate(void) // 0x80038354
             /* Reset stateStep only on the first frame after spawn so
              * Model_AnimStatusSet can fire once.  Don't reset every frame
              * or anim status transitions (blendâ†’playback) get stuck. */
-            if (npc->model.charaId == Chara_Cheryl)
+            /* None of this in a demo: the recording was made against the PSX
+             * machine, which never resets stateStep here. The latches were also
+             * kept for the whole session, so the first play of a demo forced
+             * stateStep 0 and every later one did not, and the Air Screamer
+             * opened differently each time (control state 5 or 3). */
+            if (g_SysWork.sysFlags & SysFlag_DemoActive)
             {
-                static bool _cherylInitDone = false;
-                if (!_cherylInitDone) {
+            }
+            else if (npc->model.charaId == Chara_Cheryl)
+            {
+                if (!s_PcCherylInitDone) {
                     npc->model.stateStep = 0;
-                    _cherylInitDone = true;
+                    s_PcCherylInitDone = true;
                 }
             }
             /* Same spawn-init pattern for Cybil/AirScreamer: reset stateStep
@@ -799,9 +876,10 @@ void Game_NpcUpdate(void) // 0x80038354
                  * also affects Cybil combat in later levels.
                  *
                  * Latch resets when the slot is cleared (charaId â†’
-                 * Chara_None on death/despawn) so a respawn re-arms. */
-                static u8 _spawnInitDone[3]   = { 0, 0, 0 };
-                static u8 _lastInitCharaId[3] = { 0xFF, 0xFF, 0xFF };
+                 * Chara_None on death/despawn) so a respawn re-arms, and on
+                 * every map entry (Pc_NpcSpawnCooldownReset). */
+                u8* const _spawnInitDone   = s_PcSpawnInitDone;
+                u8* const _lastInitCharaId = s_PcLastInitCharaId;
                 if (k < 3) {
                     /* Re-arm latch if the slot's charaId changed
                      * (despawn/respawn cycle, including a new NPC
@@ -836,7 +914,12 @@ void Game_NpcUpdate(void) // 0x80038354
             }
 #endif
 #ifdef SH_PC_PORT
-            if (g_DebugAnimKfView && g_DebugViewNpcSlot == k)
+            if (Pc_Pick_NpcTick(npc, (int)(npc - g_SysWork.npcs)))
+            {
+                /* Console FREEZE: no AI tick, so the bones keep last frame's
+                 * pose and the enemy neither moves nor attacks. */
+            }
+            else if (g_DebugAnimKfView && g_DebugViewNpcSlot == k)
             {
                 /* Keyframe viewer is inspecting this NPC: pose it from the
                  * inspector (freeze/loop) instead of running its AI + per-frame
@@ -864,6 +947,9 @@ void Game_NpcUpdate(void) // 0x80038354
 
             if (npc->model.anim.flags & AnimFlag_Visible)
             {
+#ifdef SH_PC_PORT
+                Pc_Pick_CharaPreDraw(npc, (int)(npc - g_SysWork.npcs), boneCoords);
+#endif
                 func_8003DA9C(npc->model.charaId, boneCoords, 1, npc->timer_C6, (s8)npc->model.paletteIdx);
             }
         }
@@ -931,22 +1017,6 @@ void Game_NpcUpdate(void) // 0x80038354
 
     for (l = 0; l < ARRAY_SIZE(D_800BCDA8); l++)
     {
-#ifdef SH_PC_PORT
-        /* One-shot per-slot keyon diagnostic so we can verify the radio
-         * voice actually starts when an enemy first enters range. */
-        static s8 _radioKeyonLogged[2] = { 0, 0 };
-        if (l < 2 && !_radioKeyonLogged[l] &&
-            D_800BCDA8[l].field_0 == NO_VALUE && D_800BCDA8[l].field_1 >= 0) {
-            _radioKeyonLogged[l] = 1;
-        }
-        /* Throttled state-snapshot â€” every ~1s log the actual D_800BCDA8 values
-         * so we can confirm whether field_0 is stuck at non-NO_VALUE. */
-        {
-            static u32 _radStateTickCnt = 0;
-            if (l == 0 && (++_radStateTickCnt % 60) == 0) {
-            }
-        }
-#endif
         if (D_800BCDA8[l].field_0 == NO_VALUE)
         {
             if (D_800BCDA8[l].field_1 >= 0)

@@ -17,8 +17,10 @@
 #include "bodyprog/sound/sfx_id_enum.h"
 #include "bodyprog/sound/sound_system.h"
 
+#include "pc_chara_select.h"
 #include "pc_cheats.h"
 #include "pc_config.h"
+#include "lang_quick.h"
 #include "sh_log.h"
 
 #include <stdio.h>
@@ -35,6 +37,9 @@ extern int  g_DebugAnimKfView;
 extern int  g_DebugCamEnabled;
 extern void Pc_FreeCam_Set(int on);
 /* main_pc.c / dbg_overlay.c */
+#include "map_registry.h"
+#include "pc_config.h"
+
 extern int  g_PcAllowDebugControls;
 extern int  g_PcUnlimitedEnemies;
 extern int  g_CollVisEnabled;
@@ -50,11 +55,12 @@ extern const char* Pc_PlayAs_Label(int idx);
 extern const char* Pc_PlayAs_Name(int idx);
 extern int         Pc_PlayAs_SetByName(const char* name, int save);
 
-enum { CH_TOGGLE = 0, CH_ACTION, CH_PLAYAS, CH_FREECAM, CH_DEBUGKEYS, CH_SPAWN };
+enum { CH_TOGGLE = 0, CH_ACTION, CH_PLAYAS, CH_FREECAM, CH_DEBUGKEYS, CH_SPAWN, CH_MAP, CH_FPS, CH_LOG };
 
 /* ---- big head mode ---------------------------------------------------- */
 
 int g_PcBigHead = 0;
+extern int g_PcInfiniteAmmo; /* game_main.c */
 
 #define BIGHEAD_BONE  2 /* the head on every 18-bone human rig (parent chain -1,0,1,...) */
 #define BIGHEAD_SCALE 2
@@ -119,6 +125,33 @@ void Pc_BigHead_Apply(int charaId, GsCOORDINATE2* coords)
 
 static int s_spawnIdx; /* CH_SPAWN: the browsed entry; confirm spawns it */
 
+/* CH_MAP: the map a New Game starts on. Replaces the old 4/5 debug keys.
+ * Unlike Spawn, browsing IS the change -- it writes config.cfg straight away,
+ * because the value only takes effect on the next New Game anyway. */
+static int MapRow_Current(void)
+{
+    int id = MapRegistry_FindByName(g_PcConfig.mapName);
+    return (id < 0) ? 0 : id;
+}
+
+static void MapRow_Set(int id)
+{
+    const char* name;
+    int         count = MapRegistry_Count();
+
+    if (count <= 0)
+        return;
+    if (id < 0)      id = count - 1;
+    if (id >= count) id = 0;
+
+    name = MapRegistry_GetName(id);
+    strncpy(g_PcConfig.mapName, name, sizeof(g_PcConfig.mapName) - 1);
+    g_PcConfig.mapName[sizeof(g_PcConfig.mapName) - 1] = (char)0;
+    PcConfig_SaveMapName(name);
+    Sd_PlaySfx(Sfx_MenuMove, 0, 64);
+    SH_DBG_ECHO("[CHEAT] Starting map: %s - %s", name, MapRegistry_GetDescription(id));
+}
+
 typedef struct
 {
     const char* name;
@@ -167,6 +200,11 @@ static void act_shotgun(void)
 
 /* Same routing as debug key 6 / KILLALL: a huge damage.amount sends every
  * nearby enemy through its own real death path. */
+static void act_chara_menu(void)
+{
+    Pc_CharaSelect_Open();
+}
+
 static void act_kill_nearby(void)
 {
     s_SubCharacter* hr = &g_SysWork.playerWork.player;
@@ -197,6 +235,13 @@ static void act_log_camera(void)
     Pc_CamSnapDump();
 }
 
+static void act_location_marker(void)
+{
+    extern int  g_PcLocationMarker;
+    extern void Pc_LocMarker_Set(int on);
+    Pc_LocMarker_Set(!g_PcLocationMarker);
+}
+
 static void act_log_position(void)
 {
     s_SubCharacter* p = &g_SysWork.playerWork.player;
@@ -213,12 +258,13 @@ static const CheatRow s_cheats[] = {
     { "Noclip",               CH_TOGGLE,  &g_DebugNoWallCollision, NULL },
     { "Enemies ignore Harry", CH_TOGGLE,  &g_DebugNoTarget,       NULL },
     { "Unlimited enemies",    CH_TOGGLE,  &g_PcUnlimitedEnemies,  NULL },
+    { "Infinite ammo",        CH_TOGGLE,  &g_PcInfiniteAmmo,      NULL },
     { "Big head mode",        CH_TOGGLE,  &g_PcBigHead,           NULL },
     { "Handgun bullets +15",  CH_ACTION,  NULL, act_handgun_ammo },
     { "Hunting rifle +30",    CH_ACTION,  NULL, act_rifle },
     { "Shotgun +30",          CH_ACTION,  NULL, act_shotgun },
     { "Kill nearby enemies",  CH_ACTION,  NULL, act_kill_nearby },
-    { "Play as",              CH_PLAYAS,  NULL, NULL },
+    { "Character menu",       CH_ACTION,  NULL, act_chara_menu },
     { "Free camera",          CH_FREECAM, NULL, NULL },
 };
 
@@ -227,8 +273,11 @@ static const CheatRow s_debug[] = {
      * (dbg_overlay.c). It still carries the same allow_debug_controls
      * config key and the handful of dev keys behind it. */
     { "Allow console",        CH_DEBUGKEYS, NULL, NULL },
+    /* enable_debug_log, live: mostly so a phone, which has no launcher and no
+     * easy way to edit config.cfg, can produce a log for a bug report. */
+    { "Enable logging",       CH_LOG,     NULL, NULL },
     { "Collision visualizer", CH_TOGGLE,  &g_CollVisEnabled,  NULL },
-    { "Keyframe viewer (K)",  CH_TOGGLE,  &g_DebugAnimKfView, NULL },
+    { "Keyframe viewer (kf)", CH_TOGGLE,  &g_DebugAnimKfView, NULL },
     /* Also on Ctrl+F5 / Ctrl+F1 / Ctrl+F2. The key and the row drive the same
      * state, except fast-forward, where the key is a HOLD and this row is a
      * sticky toggle -- they use separate flags so releasing the key cannot
@@ -236,9 +285,13 @@ static const CheatRow s_debug[] = {
     { "Fast forward (Ctrl+F5)", CH_TOGGLE, &g_PcFastForward,     NULL },
     { "Wireframe (Ctrl+F1)",  CH_TOGGLE,  &g_dbg_wireframeMode,  NULL },
     { "No textures (Ctrl+F2)", CH_TOGGLE, &g_dbg_texturelessMode, NULL },
+    { "Starting map",         CH_MAP,     NULL, NULL },
     { "Spawn",                CH_SPAWN,   NULL, NULL },
+    { "FPS Display",          CH_FPS,     NULL, NULL },
     { "Log Harry position",   CH_ACTION,  NULL, act_log_position },
     { "Log camera shot",      CH_ACTION,  NULL, act_log_camera },
+    /* Free camera with a pointer: a click selects the texture under it. */
+    { "Texture tool",         CH_ACTION,  NULL, act_location_marker },
     { "Kill Harry",           CH_ACTION,  NULL, act_kill_harry },
 };
 
@@ -267,7 +320,9 @@ const char* Pc_Cheats_Name(int page, int idx)
 int Pc_Cheats_IsAction(int page, int idx)
 {
     const CheatRow* r = row_at(page, idx, NULL);
-    return r ? (r->kind == CH_ACTION) : 0;
+    /* Decides which half of the page a row lands on. FPS Display is a setting,
+     * but it sits with the actions, whose page had room. */
+    return r ? (r->kind == CH_ACTION || r->kind == CH_FPS) : 0;
 }
 
 const char* Pc_Cheats_Label(int page, int idx, char* buf, int bufsz)
@@ -276,16 +331,32 @@ const char* Pc_Cheats_Label(int page, int idx, char* buf, int bufsz)
     if (!r) return "";
     switch (r->kind)
     {
-        case CH_TOGGLE:    return *r->flag ? "On" : "Off";
+        case CH_TOGGLE:    return Pc_LangQuickMenu(*r->flag ? "On" : "Off");
         /* Fog row stores "disabled", so present it the right way round. */
         case CH_ACTION:    return "";
         case CH_PLAYAS:    return Pc_PlayAs_Label(Pc_PlayAs_Current());
-        case CH_FREECAM:   return g_DebugCamEnabled ? "On" : "Off";
-        case CH_DEBUGKEYS: return g_PcAllowDebugControls ? "On" : "Off";
+        case CH_FREECAM:   return Pc_LangQuickMenu(g_DebugCamEnabled ? "On" : "Off");
+        case CH_DEBUGKEYS: return Pc_LangQuickMenu(g_PcAllowDebugControls ? "On" : "Off");
+        case CH_LOG:       return Pc_LangQuickMenu(g_ShDebugLog ? "On" : "Off");
+        case CH_FPS:
+        {
+            static const char* const pos[5] = { "Off", "Top Left", "Top Right", "Bottom Left", "Bottom Right" };
+            int v = g_PcConfig.fpsDisplay;
+            if (v < 0 || v > 4) v = 0;
+            return (v == 0) ? Pc_LangQuickMenu("Off") : Pc_LangQuick(pos[v]);
+        }
         case CH_SPAWN:
-            snprintf(buf, bufsz, "< %s >%s", Pc_SpawnList_Name(s_spawnIdx),
-                     Pc_SpawnList_Ready(s_spawnIdx) ? "" : "  (not in this map)");
+            snprintf(buf, bufsz, "< %s >%s%s", Pc_SpawnList_Name(s_spawnIdx),
+                     Pc_SpawnList_Ready(s_spawnIdx) ? "" : "  ",
+                     Pc_SpawnList_Ready(s_spawnIdx) ? "" : Pc_LangQuick("(not in this map)"));
             return buf;
+        case CH_MAP:
+        {
+            int id = MapRow_Current();
+            snprintf(buf, bufsz, "< %s >  %s", MapRegistry_GetName(id),
+                     MapRegistry_GetDescription(id));
+            return buf;
+        }
         default:           return "";
     }
 }
@@ -315,6 +386,9 @@ void Pc_Cheats_Adjust(int page, int idx, int dir)
             }
             break;
         }
+        case CH_MAP:
+            MapRow_Set(MapRow_Current() + (dir < 0 ? -1 : 1));
+            break;
         case CH_FREECAM:
             Pc_FreeCam_Set(!g_DebugCamEnabled);
             Sd_PlaySfx(g_DebugCamEnabled ? Sfx_MenuConfirm : Sfx_MenuCancel, 0, 64);
@@ -326,6 +400,15 @@ void Pc_Cheats_Adjust(int page, int idx, int dir)
             Sd_PlaySfx(Sfx_MenuMove, 0, 64);
             break;
         }
+        case CH_FPS:
+        {
+            char v[4];
+            g_PcConfig.fpsDisplay = (g_PcConfig.fpsDisplay + (dir < 0 ? 4 : 1)) % 5;
+            snprintf(v, sizeof(v), "%d", g_PcConfig.fpsDisplay);
+            PcConfig_SaveKeyValue("fps_display", v);
+            Sd_PlaySfx(Sfx_MenuMove, 0, 64);
+            break;
+        }
         case CH_DEBUGKEYS:
             g_PcAllowDebugControls = !g_PcAllowDebugControls;
             g_PcConfig.allowDebugControls = g_PcAllowDebugControls;
@@ -333,6 +416,23 @@ void Pc_Cheats_Adjust(int page, int idx, int dir)
             Sd_PlaySfx(g_PcAllowDebugControls ? Sfx_MenuConfirm : Sfx_MenuCancel, 0, 64);
             SH_DBG_ECHO("[CHEAT] Allow console: %s", g_PcAllowDebugControls ? "ON" : "OFF");
             break;
+        case CH_LOG:
+        {
+            const int on = (g_ShDebugLog == NULL);
+
+            if (!Sh_LogSetEnabled(on))
+            {
+                Sd_PlaySfx(Sfx_MenuError, 0, 64);
+                SH_DBG_ECHO("Could not open %s", SH_LogPath());
+                break;
+            }
+            g_PcConfig.enableDebugLog = on;
+            PcConfig_SaveKeyValue("enable_debug_log", on ? "1" : "0");
+            Sd_PlaySfx(on ? Sfx_MenuConfirm : Sfx_MenuCancel, 0, 64);
+            if (on)
+                SH_DBG_ECHO("Logging to %s", SH_LogPath());
+            break;
+        }
         default:
             break;
     }
@@ -365,24 +465,40 @@ void Pc_Cheats_Confirm(int page, int idx)
 int Pc_Cheats_ListCount(int page, int idx)
 {
     const CheatRow* r = row_at(page, idx, NULL);
+    if (r && r->kind == CH_MAP) return MapRegistry_Count();
     return (r && r->kind == CH_SPAWN) ? Pc_SpawnList_Count() : 0;
 }
 
 const char* Pc_Cheats_ListName(int page, int idx, int i)
 {
     const CheatRow* r = row_at(page, idx, NULL);
+
+    if (r && r->kind == CH_MAP)
+    {
+        /* Name plus as much of the description as the dropdown line fits. */
+        static char line[64];
+        snprintf(line, sizeof(line), "%s  %s", MapRegistry_GetName(i),
+                 MapRegistry_GetDescription(i));
+        return line;
+    }
     return (r && r->kind == CH_SPAWN) ? Pc_SpawnList_Name(i) : "";
 }
 
 int Pc_Cheats_ListGet(int page, int idx)
 {
     const CheatRow* r = row_at(page, idx, NULL);
+    if (r && r->kind == CH_MAP) return MapRow_Current();
     return (r && r->kind == CH_SPAWN) ? s_spawnIdx : 0;
 }
 
 void Pc_Cheats_ListSet(int page, int idx, int i)
 {
     const CheatRow* r = row_at(page, idx, NULL);
+    if (r && r->kind == CH_MAP && i >= 0 && i < MapRegistry_Count())
+    {
+        MapRow_Set(i);
+        return;
+    }
     if (r && r->kind == CH_SPAWN && i >= 0 && i < Pc_SpawnList_Count())
     {
         s_spawnIdx = i;

@@ -15,6 +15,25 @@
  *   FMV                  - list all FMV names (numbered)
  *   FMV <name|number>    - play an FMV (fades out, plays, fades back in)
  *   FMV INTROn / ENDn    - alias for the nth intro (C*) / ending (Z*) movie
+ *   (console open) left-click the scene to select a character,
+ *                  hold TAB to hide the panel and click through it,
+ *                  right-click to deselect
+ *   SELECT [clear|player|nearest] - show / clear / set the selection
+ *   SCALE <f>            - resize the selected character (0.05..20)
+ *   HEALTH [n] / HEAL    - show/set or refill the selection's health
+ *                          (Harry when nothing is selected)
+ *   INFO                 - name, health, position and state of the selection
+ *   GOTO / BRING         - Harry to the selection / the selected enemy to Harry
+ *   FREEZE [0|1|ALL|NONE] - hold enemies still (UNFREEZE = FREEZE 0)
+ *   AFKEGG                  - trigger the Dark Harry easter egg now (debug)
+ *   NOCOL / NOCOLLIDE [0|1] - phase the selection (player if none) out of
+ *                             collision except the ground
+ *   BIND <key> <cmds>    - run one or more console commands from a key;
+ *                          BIND LIST / UNBIND <key> / UNBINDALL
+ *                          BIND pad:<input> <cmd> (controller) / ADDCONTROL <cmd> / REMOVECONTROL <cmd>
+ *   NEXTGUN / NEXTMELEE    - next owned gun / melee weapon (works with the weapon raised)
+ *   ABOUT                - PC port credits (same block the staff roll appends)
+ *   PCCREDITS [0|1]      - toggle that block in the staff roll (persists)
  *   LOGA / LOGB          - stamp an incremental A#/B# position mark
  *                          (Harry + camera pos/angles) into SilentHill.log;
  *                          LOGA RESET / LOGB RESET restarts the counter
@@ -35,21 +54,31 @@
 #include "bodyprog/sound/sound_system.h" /* AMBSFX sweep: s_VabInfo / Sd_PlaySfx */
 #include "bodyprog/sound/sfx_id_enum.h"
 #include "sh_log.h"
+#include <SDL_timer.h> /* gpubench's wall clock */
 #include "map_registry.h"
 #include "dbg_overlay.h"
 #include "pc_config.h"
+#include "pc_rt.h"
+#include "pc_title_style.h"
+#include "pc_credits.h"
+#include "pc_pick.h"
+#include "pc_binds.h"
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 
 /* fmv_player.cpp */
 extern int         FMV_Play(int file_idx, int max_frames);
 extern int         FMV_GetCount(void);
 extern const char* FMV_GetName(int tableIdx);
 extern int         FMV_GetFileIdx(int tableIdx);
+
+/* game_main.c */
+extern int g_PcFmvClockDiscard;
 
 /* Same toggle as debug key 0: player_control.c skips Collision_WallDetect and
  * substitutes the floor surface directly, so Harry keeps walking on ground. */
@@ -177,13 +206,57 @@ static const s_GiveItem GIVE_ITEMS[] = {
     { "CAMERA",          InvItemId_Camera,           1 },
     { "CHEMICAL",        InvItemId_Chemical,         1 },
     { "BLOODPACK",       InvItemId_BloodPack,        1 },
+    /* Keys. Left out until a player lost one and had no way to get it back:
+     * a key missing from the inventory is a dead end at any door that has to
+     * be opened by using it. */
+    { "LOBBYKEY",             InvItemId_LobbyKey,             1 },
+    { "HOUSEKEY",             InvItemId_HouseKey,             1 },
+    { "KEYOFLION",            InvItemId_KeyOfLion,            1 },
+    { "KEYOFWOODMAN",         InvItemId_KeyOfWoodman,         1 },
+    { "KEYOFSCARECROW",       InvItemId_KeyOfScarecrow,       1 },
+    { "LIBRARYRESERVEKEY",    InvItemId_LibraryReserveKey,    1 },
+    { "CLASSROOMKEY",         InvItemId_ClassroomKey,         1 },
+    { "KGORDONKEY",           InvItemId_KGordonKey,           1 },
+    { "DRAWBRIDGEKEY",        InvItemId_DrawbridgeKey,        1 },
+    { "BASEMENTKEY",          InvItemId_BasementKey,          1 },
+    { "BASEMENTSTOREROOMKEY", InvItemId_BasementStoreroomKey, 1 },
+    { "EXAMINATIONROOMKEY",   InvItemId_ExaminationRoomKey,   1 },
+    { "ANTIQUESHOPKEY",       InvItemId_AntiqueShopKey,       1 },
+    { "SEWERKEY",             InvItemId_SewerKey,             1 },
+    { "SEWEREXITKEY",         InvItemId_SewerExitKey,         1 },
+    { "KEYOFOPHIEL",          InvItemId_KeyOfOphiel,          1 },
+    { "KEYOFHAGITH",          InvItemId_KeyOfHagith,          1 },
+    { "KEYOFPHALEG",          InvItemId_KeyOfPhaleg,          1 },
+    { "KEYOFBETHOR",          InvItemId_KeyOfBethor,          1 },
+    { "KEYOFARATRON",         InvItemId_KeyOfAratron,         1 },
+    { "SAFEKEY",              InvItemId_SafeKey,              1 },
+    { "MOTORCYCLEKEY",        InvItemId_MotorcycleKey,        1 },
+    { "BIRDCAGEKEY",          InvItemId_BirdCageKey,          1 },
+    /* notes, puzzle pieces, tools */
+    { "NOTETOSCHOOL",         InvItemId_NoteToSchool,         1 },
+    { "NOTEDOGHOUSE",         InvItemId_NoteDoghouse,         1 },
+    { "PICTURECARD",          InvItemId_PictureCard,          1 },
+    { "RUBBERBALL",           InvItemId_RubberBall,           1 },
+    { "PLATEOFTURTLE",        InvItemId_PlateOfTurtle,        1 },
+    { "PLATEOFHATTER",        InvItemId_PlateOfHatter,        1 },
+    { "PLATEOFCAT",           InvItemId_PlateOfCat,           1 },
+    { "PLATEOFQUEEN",         InvItemId_PlateOfQueen,         1 },
+    { "DISINFECTINGALCOHOL",  InvItemId_DisinfectingAlcohol,  1 },
+    { "RECEIPT",              InvItemId_Receipt,              1 },
+    { "MAGNET",               InvItemId_Magnet,               1 },
+    { "PLIERS",               InvItemId_Pliers,               1 },
+    { "SCREWDRIVER",          InvItemId_Screwdriver,          1 },
+    /* carried gear */
+    { "FLASHLIGHT",           InvItemId_Flashlight,           1 },
+    { "RADIO",                InvItemId_PocketRadio,          1 },
 };
 #define N_GIVE_ITEMS ((int)(sizeof(GIVE_ITEMS) / sizeof(GIVE_ITEMS[0])))
 
 static void give_item(u8 id, u8 count)
 {
     int stackable = (id >= InvItemId_HealthDrink && id <= InvItemId_Ampoule) ||
-                    (id >= InvItemId_HandgunBullets);
+                    (id >= InvItemId_HandgunBullets && id <= InvItemId_ShotgunShells) ||
+                    id == InvItemId_GasolineTank;
     if (stackable || !inventory_has(id))
         Inventory_AddSpecialItem(id, count ? count : 1);
 }
@@ -220,6 +293,22 @@ static void cmd_give(const char* arg)
         g_SavegamePtr->clearGameEndings |= GameEndingFlag_Ufo; /* unlock HyperBlaster fire gate */
         cprintf("Given all weapons + ammo + gas");
         return;
+    }
+    /* `give 67`: the item's number, as the [INV] log lines print it. Only
+     * numbers the table knows, so a typo cannot plant a slot the item screen
+     * has no model or name for. */
+    if (arg[0] >= '0' && arg[0] <= '9') {
+        int id = atoi(arg);
+        for (k = 0; k < N_GIVE_ITEMS; k++) {
+            if (GIVE_ITEMS[k].id == id) {
+                arg = GIVE_ITEMS[k].name;
+                break;
+            }
+        }
+        if (k == N_GIVE_ITEMS) {
+            cprintf("no item numbered %d - see 'help give'", id);
+            return;
+        }
     }
     for (k = 0; k < N_GIVE_ITEMS; k++) {
         if (strcmp(arg, GIVE_ITEMS[k].name) == 0) {
@@ -472,11 +561,25 @@ static const char* const HELP_LINES[] = {
     " getflags       show ending flags",
     " setending <e>  bad | bad+ | good | good+",
     " setflag <n> 0|1  set any event flag",
-    " kill           kill Harry (death animation)",
+    " kill           kill the selection, or Harry if nothing is selected",
     " killall        kill all nearby enemies",
     " spawn list     list monsters loaded in this map",
     " spawn <name>   spawn a monster in front of Harry",
     " noclip         walk through walls (floor stays on)",
+    " infammo [0|1]  fire without spending ammo (no reloads)",
+    " notarget [0|1]  enemies ignore Harry",
+    " freecam [0|1]  free camera (mouse look, WASD, Space/C)",
+    " texturetool    free camera + pointer: click a texture, then U/I/O/P/L",
+    " daytimelight   flashlight and match in lit areas, on or off (saved)",
+    " night          daylight areas drawn as night, flashlight on (not saved)",
+    " pbrview        show one PBR map: normal, occlusion, roughness, metal, height, off",
+    " rtreflections [0|1]  ray-traced reflections (rtmaterials)",
+    " rtao [0|1 | strength rays radius]  ray-traced ambient occlusion",
+    " rthalf [0|1]         ray tracing at half size (faster)",
+    " rt [0|1]             all ray tracing off / on, not saved (bind a key to it)",
+    " collvis [0|1]  collision visualizer panel",
+    " fastforward [0|1] / ff   speed the game up",
+    " wireframe [0|1] / notex [0|1]   render debug",
     " god [0|1]      toggle/set damage immunity for Harry",
     " invaspect 0|1  inventory item proportions: PSX | square",
     " invscale <pct> inventory item vertical scale (def 125)",
@@ -485,30 +588,64 @@ static const char* const HELP_LINES[] = {
     " invdim <pct>   off-center carousel dim strength",
     " fmv            list movies (numbered)",
     " fmv <name|#>   play a movie (also intro1-2, end1-5)",
-    " kf [n]         keyframe inspector: set/show frame (K key)",
+    " kf [n]         keyframe viewer: toggle, or view frame n",
     " playas [name]  play as another character (bare = list)",
+    " playas next / previous  cycle characters (bindable)",
+    " charmenu (cmenu)  open or close Character Select (bindable)",
+    " gpubench       GPU cost of each graphics setting here (stand still ~20 s)",
+    " skinini        re-read the character models' .ini files",
+    " minimapnomap [0|1]  minimap before the map is found: 0 hide, 1 empty panel",
+    " bind <key> <cmd>[;<cmd>...]  run console commands from a key",
+    " bind list / unbind <key> / unbindall",
+    " select [clear|player|nearest]  show/clear/set the selection",
+    " (hold TAB to hide the console and click through it)",
+    " scale <f>      resize the selected character (click one first)",
+    " health [n] / heal   show/set or refill the selection's health",
+    " info           name, health, position, state of the selection",
+    " goto           move Harry next to the selected enemy or prop",
+    " bring          move the selected enemy in front of Harry",
+    " freeze [0|1]   hold the selected enemy still (freeze all/none)",
+    " about          PC port credits",
+    " pccredits [0|1]  PC port credits block in the staff roll",
+    " letterbox [0|1]  cutscene black bars on/off (bare = toggle), saved",
     " loga / logb    log Harry+camera pos/angles to SilentHill.log",
     "Quick Save: F6   Quick Load: F8 (work outside console)",
 };
 
 static const char* const HELP_GIVE_PAGE1[] = {
-    "give <item> (page 1/2) - weapons, ammo, recovery:",
+    "give <item> (page 1/3) - weapons, ammo, recovery:",
     " knife pipe rockdrill hammer chainsaw katana axe",
     " handgun rifle shotgun hyperblaster (guns add ammo)",
     " ammo  handgunammo rifleammo shotgunammo",
     " gasoline (chainsaw/drill fuel)",
     " allweapons    all melee + guns + ammo + gas",
     " health healthdrink firstaid ampoule",
-    "type 'help give 2' for story / ending items",
+    "type 'help give 2' for story items, 'help give 3' for keys",
 };
 
 static const char* const HELP_GIVE_PAGE2[] = {
-    "give <item> (page 2/2) - story / ending items:",
+    "give <item> (page 2/3) - story / ending items:",
     " flauros channelingstone plasticbottle aglaophotis",
     " kaufmannkey ringofcontract stoneoftime amulet",
     " crestofmercury ankh dagger disk",
     " goldmedallion silvermedallion lighter videotape",
     " camera chemical bloodpack",
+    "type 'help give 3' for keys, notes and tools",
+};
+
+static const char* const HELP_GIVE_PAGE3[] = {
+    "give <item> (page 3/3) - keys, notes, tools:",
+    " lobbykey housekey keyoflion keyofwoodman keyofscarecrow",
+    " libraryreservekey classroomkey kgordonkey drawbridgekey",
+    " basementkey basementstoreroomkey examinationroomkey",
+    " antiqueshopkey sewerkey sewerexitkey safekey",
+    " motorcyclekey birdcagekey keyofophiel keyofhagith",
+    " keyofphaleg keyofbethor keyofaratron",
+    " notetoschool notedoghouse picturecard rubberball receipt",
+    " plateofturtle plateofhatter plateofcat plateofqueen",
+    " disinfectingalcohol magnet pliers screwdriver",
+    " flashlight radio",
+    "an item number works too: give 67",
 };
 
 /* Up-shift (psx-units) for bottom-anchored message boxes. Was 35 to lift subtitles
@@ -524,38 +661,27 @@ int g_PsxBarOuter = 112;
 int g_PsxBarInner = 96;
 
 static const char* const DEBUG_PAGE1[] = {
-    "Debug keys (page 1/2) - cheats & tools:",
+    "Debug keys (page 1/2) - what is left on the keyboard:",
     " Esc     warm reset to the title screen",
-    " 0       noclip toggle (walk through walls)",
-    " 4 / 5   map config prev / next (loads on New Game)",
-    " 6       kill nearby enemies",
-    " 7       invincibility toggle",
-    " 8       +15 handgun bullets",
-    " 9       no-target toggle (enemies ignore Harry)",
-    " -       give Hunting Rifle + 30 shells (not in K view)",
-    " =       give Shotgun + 30 shells (not in K view)",
-    " '       collision visualizer panel",
-    " K       keyframe inspector; , . scrub (hold = faster)",
-    " - / =   in K view: cycle play-as character",
-    " [ / ]   drop A/B position markers into the log",
+    " , .     keyframe scrub while the viewer is on (hold = faster)",
+    " [ / ]   graphics effect intensity down / up (key_gfx_prev/next)",
     " ~       console open/close (game pauses; PgUp/PgDn scroll)",
+    " TAB     with the console open: hide the panel, keep the cursor",
+    "The cheat/tool keys moved to F10 Quick Options > Cheats and",
+    "Debug: noclip, god, no-target, ammo/rifle/shotgun, kill nearby,",
+    "collision visualizer, keyframe viewer, play as, starting map.",
     "type DEBUG 2 for the camera keys",
 };
-
 static const char* const DEBUG_PAGE2[] = {
     "Debug keys (page 2/2) - camera:",
-    " Num *        free debug camera on/off",
-    " Num 2        third-person chase cam (mouse look)",
-    " Num 8/5/4/6  fly forward / back / strafe left / right",
-    " Num 7 / 9    turn left / right",
-    " Num + / -    tilt up / down",
-    " PgUp / PgDn  move up / down",
-    " Num /        print camera coordinates to the log",
-    " (with debug cam OFF the same numpad keys nudge the",
-    "  normal game camera - live camera tuning aid)",
-    " Num 3        reset cam nudge / in-game rescue teleport",
-    " Num 0        raw cam mode (zero all nudges)",
-    " Num .        log Harry position (+fog toggle in cam)",
+    " Num *        free camera on/off (also a Quick Options row)",
+    " Free camera: mouse look, W/A/S/D move, Space/C up/down,",
+    "              Shift fast, Ctrl slow. Fog starts off so the",
+    "              world is visible outdoors; Num . toggles it.",
+    " Num .        log Harry position (+ fog toggle in free cam)",
+    " Num 3        rescue teleport after falling through a floor",
+    "The old camera-nudge keys are gone; FPS eye tuning moved to",
+    "Quick Options > View (Head X/Y/Z).",
 };
 
 static void push_lines(const char* const* lines, int count)
@@ -581,7 +707,132 @@ void Pc_ConsoleFmvUpdate(void)
     fileIdx             = s_pendingFmvFileIdx;
     s_pendingFmvFileIdx = -1;
     FMV_Play(fileIdx, 0);
+    g_PcFmvClockDiscard = 1;
     ScreenFade_Start(true, true, false);
+}
+
+/* gpubench: the GPU cost of each graphics setting, measured in place.
+ *
+ * A performance log from another machine says how slow it is, not why: the
+ * [PERF] window reports one gpu figure for everything at once. This flips one
+ * setting at a time, holds it for a fixed number of frames and reads the GPU
+ * timer, so the table says what each setting costs on this machine in this
+ * spot. The ranking carries to a slower card of the same vendor even when the
+ * absolute numbers do not. Everything is put back as it was. The [PERF] window
+ * zeroes the GPU counters every 30 s, so a step whose counters went backwards
+ * is measured again. */
+#define GB_SETTLE  20
+#define GB_MEASURE 120
+
+static const char* const s_gbNames[] = {
+    "as configured", "texture filter off", "bilinear", "aniso 4x",
+    "per-pixel lighting off", "hero light off", "PGXP off", "flashlight shadows off",
+};
+#define GB_STEPS ((int)(sizeof(s_gbNames) / sizeof(s_gbNames[0])))
+
+static int          s_gbStep = -1, s_gbFrames;
+static double       s_gbGpu0, s_gbPx0;
+static int          s_gbGpuN0;
+static unsigned int s_gbMs0;
+static struct { int texFilter, aniso, pplight, hero, pgxp, flMode, timerWanted; } s_gbSaved;
+
+/* Restores the saved settings, then applies one step's change (-1 = restore only). */
+static void gb_apply(int step)
+{
+    extern int g_cfg_textureFilter, g_cfg_anisoLevel, g_PsxUsePgxp;
+
+    g_cfg_textureFilter         = s_gbSaved.texFilter;
+    g_cfg_anisoLevel            = s_gbSaved.aniso;
+    g_PcConfig.perPixelLighting = s_gbSaved.pplight;
+    g_PcConfig.heroLight        = s_gbSaved.hero;
+    g_PsxUsePgxp                = s_gbSaved.pgxp;
+    if (g_PcConfig.flashlightMode != s_gbSaved.flMode)
+        Pc_FlashlightModeApply(s_gbSaved.flMode, 0);
+
+    switch (step) {
+        case 1: g_cfg_textureFilter = 0; break;
+        case 2: g_cfg_textureFilter = 1; break;
+        case 3: g_cfg_textureFilter = 3; g_cfg_anisoLevel = 4; break;
+        case 4: g_PcConfig.perPixelLighting = 0; break;
+        case 5: g_PcConfig.heroLight = 0; break;
+        case 6: g_PsxUsePgxp = 0; break;
+        case 7:
+            if (s_gbSaved.flMode == 1 || s_gbSaved.flMode == 3)
+                Pc_FlashlightModeApply(s_gbSaved.flMode - 1, 0);
+            break;
+        default: break;
+    }
+}
+
+void Pc_ConsoleGpuBenchUpdate(void)
+{
+    extern double g_PsyX_GpuMsSum;
+    extern int    g_PsyX_GpuMsCount;
+    extern int    g_PsyX_GpuTimerWanted;
+    extern double g_PsyX_GpuSamplesSum;
+
+    if (s_gbStep < 0)
+        return;
+
+    s_gbFrames++;
+    if (s_gbFrames == GB_SETTLE) {
+        s_gbGpu0  = g_PsyX_GpuMsSum;
+        s_gbPx0   = g_PsyX_GpuSamplesSum;
+        s_gbGpuN0 = g_PsyX_GpuMsCount;
+        s_gbMs0   = SDL_GetTicks();
+        return;
+    }
+    if (s_gbFrames < GB_SETTLE + GB_MEASURE)
+        return;
+    if (g_PsyX_GpuMsCount < s_gbGpuN0) {
+        s_gbFrames = GB_SETTLE - 1;
+        return;
+    }
+
+    {
+        int    n   = g_PsyX_GpuMsCount - s_gbGpuN0;
+        double gpu = (n > 0) ? (g_PsyX_GpuMsSum - s_gbGpu0) / n : -1.0;
+        double frm = (double)(SDL_GetTicks() - s_gbMs0) / GB_MEASURE;
+
+        if (gpu >= 0.0)
+            SH_DBG_ECHO("[GPUBENCH] %-24s gpu %6.2f ms   frame %6.2f ms   shaded %5.0f Mpx", s_gbNames[s_gbStep], gpu, frm,
+                        (g_PsyX_GpuSamplesSum - s_gbPx0) / n / 1.0e6);
+        else
+            SH_DBG_ECHO("[GPUBENCH] %-24s gpu    n/a      frame %6.2f ms", s_gbNames[s_gbStep], frm);
+    }
+
+    s_gbStep++;
+    s_gbFrames = 0;
+    if (s_gbStep >= GB_STEPS) {
+        gb_apply(-1);
+        g_PsyX_GpuTimerWanted = s_gbSaved.timerWanted;
+        s_gbStep = -1;
+        SH_DBG_ECHO("[GPUBENCH] done; settings restored (MSAA needs a restart to compare)");
+        return;
+    }
+    gb_apply(s_gbStep);
+}
+
+static void cmd_gpubench(void)
+{
+    extern int g_cfg_textureFilter, g_cfg_anisoLevel, g_PsxUsePgxp, g_PsyX_GpuTimerWanted;
+
+    if (s_gbStep >= 0) {
+        cprintf("gpubench is already running");
+        return;
+    }
+    s_gbSaved.texFilter   = g_cfg_textureFilter;
+    s_gbSaved.aniso       = g_cfg_anisoLevel;
+    s_gbSaved.pplight     = g_PcConfig.perPixelLighting;
+    s_gbSaved.hero        = g_PcConfig.heroLight;
+    s_gbSaved.pgxp        = g_PsxUsePgxp;
+    s_gbSaved.flMode      = g_PcConfig.flashlightMode;
+    s_gbSaved.timerWanted = g_PsyX_GpuTimerWanted;
+    g_PsyX_GpuTimerWanted = 1;
+    s_gbStep              = 0;
+    s_gbFrames            = 0;
+    SH_DBG_ECHO("[GPUBENCH] %d settings x %d frames: stand still, keep the view; results follow here and in the log",
+                GB_STEPS, GB_SETTLE + GB_MEASURE);
 }
 
 static void cmd_fmv(const char* arg)
@@ -1025,6 +1276,356 @@ static void cmd_logmark(char letter, const char* arg)
             (int)vcWork.cam_mat_ang.vx, (int)vcWork.cam_mat_ang.vy);
 }
 
+/* pc_pick.c labels a picked NPC with the name SPAWN uses for it. */
+const char* Pc_Console_CharaName(s32 charaId)
+{
+    return spawn_chara_name(charaId);
+}
+
+static void cmd_select(const char* arg)
+{
+    char what[64];
+
+    if (strcmp(arg, "CLEAR") == 0 || strcmp(arg, "NONE") == 0) {
+        Pc_Pick_Clear(1);
+        return;
+    }
+    if (strcmp(arg, "PLAYER") == 0) {
+        Pc_Pick_SelectPlayer();
+    } else if (strcmp(arg, "NEAREST") == 0 || strcmp(arg, "NEAR") == 0) {
+        int slot = Pc_Pick_NearestNpc();
+        if (slot < 0 || !Pc_Pick_SelectNpc(slot)) {
+            cprintf("select: no live enemy in this room");
+            return;
+        }
+    }
+
+    if (Pc_Pick_Kind() == PcPick_None) {
+        cprintf("nothing selected - left-click a character in the scene");
+        return;
+    }
+
+    Pc_Pick_Describe(what, sizeof(what));
+    cprintf("selected %s  scale %.2f", what, Pc_Pick_GetScale() / 4096.0f);
+}
+
+static void cmd_nocol(const char* arg)
+{
+    char what[64];
+    int  on;
+
+    /* Primarily a player cheat, so a bare NOCOL with nothing clicked means
+     * Harry rather than an error. */
+    if (Pc_Pick_Kind() == PcPick_None)
+        Pc_Pick_SelectPlayer();
+
+    on = (arg[0] == '1') ? 1 :
+         (arg[0] == '0') ? 0 : !Pc_Pick_GetNoCollide();
+
+    if (!Pc_Pick_SetNoCollide(on)) {
+        cprintf("nocollide: select a character first (props have no character collision)");
+        return;
+    }
+
+    Pc_Pick_Describe(what, sizeof(what));
+    cprintf("%s nocollide %s%s", what, on ? "ON" : "off",
+            on ? " - walls, characters and attacks pass through; the ground still holds"
+               : "");
+}
+
+static void cmd_scale(const char* arg)
+{
+    char what[64];
+
+    if (Pc_Pick_Kind() == PcPick_None) {
+        cprintf("scale: nothing selected - left-click a character in the scene first");
+        return;
+    }
+
+    if (arg[0] != '\0') {
+        double v = atof(arg);
+        Pc_Pick_SetScale((int)(v * 4096.0));
+    }
+
+    Pc_Pick_Describe(what, sizeof(what));
+    cprintf("%s scale %.2f (0.05..20; collision and hitboxes are not scaled)",
+            what, Pc_Pick_GetScale() / 4096.0f);
+}
+
+/* HEALTH / HEAL / INFO / GOTO / BRING / FREEZE act on the click selection.
+ * HEALTH, HEAL and INFO fall back to Harry with nothing selected, like KILL. */
+static s_SubCharacter* sel_chara(char* what, int whatSize)
+{
+    s_SubCharacter* npc;
+
+    switch (Pc_Pick_Kind()) {
+        case PcPick_Npc:
+            npc = (s_SubCharacter*)Pc_Pick_SelectedNpc();
+            if (npc == NULL) {
+                Pc_Pick_Clear(0);
+                break;
+            }
+            Pc_Pick_Describe(what, whatSize);
+            return npc;
+        case PcPick_Prop:
+            return NULL;
+        default:
+            break;
+    }
+    snprintf(what, whatSize, "Harry");
+    return &g_SysWork.playerWork.player;
+}
+
+static void cmd_health(const char* arg, int heal)
+{
+    char            what[64];
+    s_SubCharacter* ch;
+    int             isHarry;
+    int             slot = Pc_Pick_Slot();
+
+    if (Pc_Pick_Kind() == PcPick_Prop) {
+        cprintf("%s: props have no health", heal ? "heal" : "health");
+        return;
+    }
+    ch      = sel_chara(what, sizeof(what));
+    isHarry = (ch == &g_SysWork.playerWork.player);
+
+    if (ch->health <= Q12(0.0f) && (heal || arg[0])) {
+        cprintf("%s is dead", what);
+        return;
+    }
+
+    if (heal) {
+        s32 full = isHarry ? Q12(100.0f) : Pc_Pick_NpcMaxHealth(slot);
+        if (full <= Q12(0.0f)) {
+            cprintf("heal: %s's full health is not known yet", what);
+            return;
+        }
+        ch->health = full;
+    } else if (arg[0]) {
+        double v = atof(arg);
+        if (v <= 0.0) {
+            cprintf("health: use a value above 0 (or 'kill')");
+            return;
+        }
+        if (isHarry && v > 100.0)
+            v = 100.0;
+        ch->health = (s32)(v * 4096.0);
+    }
+
+    if (isHarry)
+        cprintf("%s health %.1f / 100", what, ch->health / 4096.0f);
+    else
+        cprintf("%s health %.1f (full %.1f)", what, ch->health / 4096.0f,
+                Pc_Pick_NpcMaxHealth(slot) / 4096.0f);
+}
+
+static void cmd_info(void)
+{
+    char            what[64];
+    s_SubCharacter* ch;
+    int             slot = Pc_Pick_Slot();
+
+    if (Pc_Pick_Kind() == PcPick_Prop) {
+        int x, y, z;
+        Pc_Pick_Describe(what, sizeof(what));
+        Pc_Pick_PropPosition(&x, &y, &z);
+        cprintf("%s", what);
+        cprintf(" pos %.2f %.2f %.2f  scale %.2f", x / 4096.0f, y / 4096.0f, z / 4096.0f,
+                Pc_Pick_GetScale() / 4096.0f);
+        return;
+    }
+
+    ch = sel_chara(what, sizeof(what));
+    cprintf("%s  charaId %d", what, (int)ch->model.charaId);
+    cprintf(" health %.1f  pos %.2f %.2f %.2f  facing %d deg",
+            ch->health / 4096.0f, ch->position.vx / 4096.0f, ch->position.vy / 4096.0f,
+            ch->position.vz / 4096.0f, (int)(((ch->rotation.vy & 0xFFF) * 360) >> 12));
+    if (ch == &g_SysWork.playerWork.player)
+        cprintf(" scale %.2f", Pc_Pick_GetScale() / 4096.0f);
+    else
+        cprintf(" scale %.2f  state %d/%d%s", Pc_Pick_GetScale() / 4096.0f,
+                (int)ch->model.controlState, (int)ch->model.stateStep,
+                Pc_Pick_IsFrozen(slot) ? "  FROZEN" : "");
+}
+
+static void cmd_goto(void)
+{
+    char            what[64];
+    s_SubCharacter* hr = &g_SysWork.playerWork.player;
+    s_CollisionSurface surf;
+    s32             tx, tz, dx, dz, dist, gap;
+
+    if (Pc_Pick_Kind() == PcPick_Npc) {
+        s_SubCharacter* npc = sel_chara(what, sizeof(what));
+        if (npc == hr) {
+            cprintf("goto: the selection is gone - select again");
+            return;
+        }
+        tx = npc->position.vx;
+        tz = npc->position.vz;
+    } else if (Pc_Pick_Kind() == PcPick_Prop) {
+        int x, y, z;
+        Pc_Pick_Describe(what, sizeof(what));
+        Pc_Pick_PropPosition(&x, &y, &z);
+        tx = x;
+        tz = z;
+    } else {
+        cprintf("goto: select an enemy or prop first");
+        return;
+    }
+
+    /* Land a little short of it on Harry's side, facing it, so he does not
+     * spawn inside its body or a prop's mesh. */
+    dx   = hr->position.vx - tx;
+    dz   = hr->position.vz - tz;
+    dist = (s32)sqrt((double)dx * dx + (double)dz * dz);
+    gap  = Q12(1.2f);
+    if (dist > 0) {
+        tx += (s32)(((s64)dx * gap) / dist);
+        tz += (s32)(((s64)dz * gap) / dist);
+    } else {
+        tz -= gap;
+    }
+
+    Collision_SurfaceGet(&surf, tx, tz);
+    hr->position.vx                          = tx;
+    hr->position.vz                          = tz;
+    hr->position.vy                          = surf.groundHeight;
+    hr->properties.player.groundHeight       = surf.groundHeight;
+    hr->fallSpeed                            = 0;
+    hr->rotation.vy = (s16)(ratan2(-dx, -dz) & 0xFFF);
+    cprintf("Harry moved to %s", what);
+}
+
+static void cmd_bring(void)
+{
+    char            what[64];
+    s_SubCharacter* hr = &g_SysWork.playerWork.player;
+    s_SubCharacter* npc;
+    s_CollisionSurface surf;
+    s32             yaw = hr->rotation.vy;
+    s32             dist = Q12(2.0f);
+    s32             x, z;
+
+    if (Pc_Pick_Kind() == PcPick_Prop) {
+        cprintf("bring: props cannot be moved");
+        return;
+    }
+    if (Pc_Pick_Kind() != PcPick_Npc) {
+        cprintf("bring: select an enemy first");
+        return;
+    }
+    npc = sel_chara(what, sizeof(what));
+    if (npc == hr) {
+        cprintf("bring: the selection is gone - select again");
+        return;
+    }
+    /* A frozen NPC is not re-posed, so it would keep drawing where it was. */
+    if (Pc_Pick_IsFrozen(Pc_Pick_Slot())) {
+        cprintf("bring: %s is frozen - 'freeze 0' first", what);
+        return;
+    }
+
+    x = hr->position.vx + (s32)(((s64)dist * Math_Sin(yaw)) >> 12);
+    z = hr->position.vz + (s32)(((s64)dist * Math_Cos(yaw)) >> 12);
+    Collision_SurfaceGet(&surf, x, z);
+    npc->position.vx = x;
+    npc->position.vz = z;
+    npc->position.vy = surf.groundHeight;
+    npc->rotation.vy = (s16)((yaw + 0x800) & 0xFFF);
+    cprintf("brought %s in front of Harry", what);
+}
+
+static void cmd_freeze(const char* arg)
+{
+    char what[64];
+    int  i, n = 0;
+
+    if (strcmp(arg, "ALL") == 0 || strcmp(arg, "NONE") == 0) {
+        int on = (arg[0] == 'A');
+        for (i = 0; i < NPC_COUNT_MAX; i++) {
+            s_SubCharacter* npc = &g_SysWork.npcs[i];
+            if (npc->model.charaId == Chara_None || npc->model.charaId == Chara_Harry)
+                continue;
+            if (Pc_Pick_SetFrozen(i, on))
+                n++;
+        }
+        cprintf("%s %d characters", on ? "froze" : "unfroze", n);
+        return;
+    }
+
+    if (Pc_Pick_Kind() != PcPick_Npc) {
+        cprintf("freeze: select an enemy first (or 'freeze all' / 'freeze none')");
+        return;
+    }
+    if (sel_chara(what, sizeof(what)) == &g_SysWork.playerWork.player) {
+        cprintf("freeze: the selection is gone - select again");
+        return;
+    }
+
+    {
+        int slot = Pc_Pick_Slot();
+        int on   = (arg[0] == '1') ? 1 : (arg[0] == '0') ? 0 : !Pc_Pick_IsFrozen(slot);
+        Pc_Pick_SetFrozen(slot, on);
+        cprintf("%s %s", what, on ? "frozen" : "unfrozen");
+    }
+}
+
+/* The staff-roll block, read straight off the same table pc_credits.c encodes
+ * for the roll, so the two can never drift apart. */
+static void cmd_about(void)
+{
+    int rows    = PcCredits_RowCount();
+    int emitted = 0;
+    int gap     = 0;
+    int i;
+
+    {
+        #include "sh_build_info.h"
+        cprintf("Silent Hill - Native PC Port (build %s)", SH_BUILD_GIT_HASH);
+    }
+    DbgOverlay_PushLine("");
+
+    for (i = 0; i < rows; i++) {
+        const s_PcCreditRow* row = PcCredits_Row(i);
+        if (row == NULL)
+            continue;
+        if (row->kind == PcCreditRow_Blank) {
+            gap = emitted;
+            continue;
+        }
+        if (gap) {
+            DbgOverlay_PushLine("");
+            gap = 0;
+        }
+        switch (row->kind) {
+            case PcCreditRow_Header: cprintf("%s", row->left); break;
+            case PcCreditRow_Pair:   cprintf("  %-20s %s", row->left, row->right); break;
+            default:                 cprintf("  %s", row->left); break;
+        }
+        emitted = 1;
+    }
+
+    if (!emitted)
+        cprintf("no PC port credits defined");
+}
+
+/* Console args are passed through as typed, so word arguments compare without
+ * regard to case. */
+static int StrCaseEq(const char* a, const char* b)
+{
+    for (; *a != '\0' && *b != '\0'; a++, b++)
+    {
+        int ca = (*a >= 'A' && *a <= 'Z') ? (*a + 32) : *a;
+        int cb = (*b >= 'A' && *b <= 'Z') ? (*b + 32) : *b;
+
+        if (ca != cb)
+            return 0;
+    }
+    return *a == *b;
+}
+
 void Pc_ConsoleExec(const char* line)
 {
     char cmd[48];
@@ -1045,7 +1646,9 @@ void Pc_ConsoleExec(const char* line)
         exit(0);
     } else if (strcmp(cmd, "HELP") == 0) {
         if (strncmp(arg, "GIVE", 4) == 0) {
-            if (strstr(arg, "2"))
+            if (strstr(arg, "3"))
+                push_lines(HELP_GIVE_PAGE3, (int)(sizeof(HELP_GIVE_PAGE3) / sizeof(HELP_GIVE_PAGE3[0])));
+            else if (strstr(arg, "2"))
                 push_lines(HELP_GIVE_PAGE2, (int)(sizeof(HELP_GIVE_PAGE2) / sizeof(HELP_GIVE_PAGE2[0])));
             else
                 push_lines(HELP_GIVE_PAGE1, (int)(sizeof(HELP_GIVE_PAGE1) / sizeof(HELP_GIVE_PAGE1[0])));
@@ -1074,6 +1677,64 @@ void Pc_ConsoleExec(const char* line)
             push_lines(DEBUG_PAGE1, (int)(sizeof(DEBUG_PAGE1) / sizeof(DEBUG_PAGE1[0])));
     } else if (strcmp(cmd, "AMBSFX") == 0) {
         cmd_ambsfx(arg);
+    } else if (strcmp(cmd, "NEXTGUN") == 0 || strcmp(cmd, "NEXTMELEE") == 0) {
+        extern const char* Pc_NextWeaponRequest(int guns);
+        const char* why = Pc_NextWeaponRequest(cmd[4] == 'G');
+        if (why != NULL)
+            cprintf("%s", why);
+    } else if (strcmp(cmd, "ADDCONTROL") == 0) {
+        PcBinds_CmdAddControl(arg);
+    } else if (strcmp(cmd, "REMOVECONTROL") == 0) {
+        PcBinds_CmdRemoveControl(arg);
+    } else if (strcmp(cmd, "BIND") == 0) {
+        PcBinds_CmdBind(arg);
+    } else if (strcmp(cmd, "UNBIND") == 0) {
+        PcBinds_CmdUnbind(arg);
+    } else if (strcmp(cmd, "UNBINDALL") == 0) {
+        PcBinds_CmdUnbindAll();
+    } else if (strcmp(cmd, "SELECT") == 0 || strcmp(cmd, "SEL") == 0) {
+        cmd_select(arg);
+    } else if (strcmp(cmd, "SCALE") == 0) {
+        cmd_scale(arg);
+    } else if (strcmp(cmd, "AFKEGG") == 0) {
+        /* Debug trigger for the Dark Harry easter egg (pc_dark_harry.c), so it
+         * can be tested without standing still for five minutes. */
+        extern const char* Pc_DarkHarry_Spawn(void);
+        const char* why = Pc_DarkHarry_Spawn();
+        if (why == NULL) {
+            cprintf("afkegg: he is here");
+        } else {
+            cprintf("afkegg: refused - %s", why);
+        }
+    } else if (strcmp(cmd, "LETTERBOX") == 0) {
+        if (arg[0] == 0 || (arg[0] != '0') != (g_PcConfig.cutsceneLetterbox != 0))
+            PcConfig_LetterboxToggle();
+        cprintf("letterbox: %s", g_PcConfig.cutsceneLetterbox ? "on" : "off");
+    } else if (strcmp(cmd, "NOCOL") == 0 || strcmp(cmd, "NOCOLLIDE") == 0) {
+        cmd_nocol(arg);
+    } else if (strcmp(cmd, "HEALTH") == 0 || strcmp(cmd, "HP") == 0) {
+        cmd_health(arg, 0);
+    } else if (strcmp(cmd, "HEAL") == 0) {
+        cmd_health(arg, 1);
+    } else if (strcmp(cmd, "INFO") == 0) {
+        cmd_info();
+    } else if (strcmp(cmd, "GOTO") == 0) {
+        cmd_goto();
+    } else if (strcmp(cmd, "BRING") == 0) {
+        cmd_bring();
+    } else if (strcmp(cmd, "FREEZE") == 0) {
+        cmd_freeze(arg);
+    } else if (strcmp(cmd, "UNFREEZE") == 0) {
+        cmd_freeze((arg[0] == '\0') ? "0" : (strcmp(arg, "ALL") == 0) ? "NONE" : arg);
+    } else if (strcmp(cmd, "ABOUT") == 0 || strcmp(cmd, "CREDITS") == 0) {
+        cmd_about();
+    } else if (strcmp(cmd, "PCCREDITS") == 0) {
+        int on = (arg[0] == '1') ? 1 : (arg[0] == '0') ? 0 : !g_PcConfig.pcPortCredits;
+        g_PcConfig.pcPortCredits = on;
+        PcConfig_SaveKeyValue("pc_port_credits", on ? "1" : "0");
+        PcCredits_Begin(); /* rebuild now so a roll started later picks it up */
+        cprintf("PC port credits in the staff roll %s%s", on ? "ON" : "OFF",
+                on ? "" : " (vanilla roll)");
     } else if (strcmp(cmd, "LOGA") == 0) {
         cmd_logmark('A', arg);
     } else if (strcmp(cmd, "LOGB") == 0) {
@@ -1085,8 +1746,33 @@ void Pc_ConsoleExec(const char* line)
     } else if (strcmp(cmd, "GIVEMAP") == 0) {
         cmd_givemap(arg);
     } else if (strcmp(cmd, "KILL") == 0) {
-        g_SysWork.playerWork.player.health = -Q12(1.0f);
-        cprintf("killed Harry");
+        /* Acts on the click selection when there is one, so the same command
+         * kills whatever you picked; with nothing selected it still kills
+         * Harry, which is what it always did. */
+        if (Pc_Pick_Kind() == PcPick_Npc) {
+            char what[64];
+            s_SubCharacter* npc = &g_SysWork.npcs[Pc_Pick_Slot()];
+            Pc_Pick_Describe(what, sizeof(what));
+            if (npc->health <= Q12(0.0f)) {
+                cprintf("%s is already dead", what);
+            } else {
+                /* Lethal damage rather than health = 0: each enemy applies
+                 * damage.amount itself and then runs its own death path, so
+                 * the kill routes through the real cleanup for every type. */
+                npc->damage.amount = Q12(99999.0f);
+                /* The damage is applied by the enemy's own AI tick, which a
+                 * frozen enemy skips. */
+                Pc_Pick_SetFrozen(Pc_Pick_Slot(), 0);
+                cprintf("killed %s", what);
+            }
+        } else if (Pc_Pick_Kind() == PcPick_Prop) {
+            char what[64];
+            Pc_Pick_Describe(what, sizeof(what));
+            cprintf("%s cannot be killed (select an enemy, or nothing for Harry)", what);
+        } else {
+            g_SysWork.playerWork.player.health = -Q12(1.0f);
+            cprintf("killed Harry");
+        }
     } else if (strcmp(cmd, "KILLALL") == 0) {
         s_SubCharacter* hr   = &g_SysWork.playerWork.player;
         int             killed = 0;
@@ -1102,6 +1788,7 @@ void Pc_ConsoleExec(const char* line)
                 continue;
             }
             npc->damage.amount = Q12(99999.0f);
+            Pc_Pick_SetFrozen(i, 0);
             killed++;
         }
         cprintf("killed %d nearby enemies", killed);
@@ -1113,6 +1800,109 @@ void Pc_ConsoleExec(const char* line)
         else if (arg[0] == '0') g_PcUnlimitedEnemies = 0;
         else g_PcUnlimitedEnemies = !g_PcUnlimitedEnemies;
         cprintf("unlimited enemies %s (cap now %d)", g_PcUnlimitedEnemies ? "ON" : "OFF", NPC_COUNT_MAX);
+    } else if (strcmp(cmd, "LANGCHECK") == 0) {
+        /* Every layer of the current language in one place. The layers
+         * install independently, so "the menus are translated" is no
+         * evidence that the story text is. */
+        extern void Pc_LangSelfCheck(void (*out)(const char*, ...));
+        Pc_LangSelfCheck(cprintf);
+    } else if (strcmp(cmd, "MENUSTYLE") == 0) {
+        /* Three main menus, and no disc carries all three: us is a full
+         * picture, pal composes black + logo + fog, japanese has its own
+         * stylized logo. The port ships the two a disc can lack. */
+        static const char* const names[3] = { "US", "PAL", "JAPANESE" };
+        int was = g_PcConfig.menuStyle;
+        int now;
+
+        if (StrCaseEq(arg, "auto"))
+            g_PcConfig.menuStyle = TITLE_STYLE_AUTO;
+        else if (StrCaseEq(arg, "us") || StrCaseEq(arg, "western") || StrCaseEq(arg, "ntsc"))
+            g_PcConfig.menuStyle = TITLE_STYLE_US;
+        else if (StrCaseEq(arg, "pal") || StrCaseEq(arg, "eur"))
+            g_PcConfig.menuStyle = TITLE_STYLE_PAL;
+        else if (StrCaseEq(arg, "japanese") || StrCaseEq(arg, "jp") || StrCaseEq(arg, "ntscj"))
+            g_PcConfig.menuStyle = TITLE_STYLE_JP;
+        else if (arg[0] != '\0') {
+            cprintf("usage: MENUSTYLE auto|us|pal|japanese");
+            return;
+        } else {
+            /* No argument: step auto -> us -> pal -> japanese -> auto. */
+            g_PcConfig.menuStyle = (was < TITLE_STYLE_US || was >= TITLE_STYLE_JP)
+                                       ? (was < TITLE_STYLE_US ? TITLE_STYLE_US : TITLE_STYLE_AUTO)
+                                       : was + 1;
+        }
+
+        PcConfig_SaveKeyValue("menu_style",
+                              g_PcConfig.menuStyle == TITLE_STYLE_US  ? "us" :
+                              g_PcConfig.menuStyle == TITLE_STYLE_PAL ? "pal" :
+                              g_PcConfig.menuStyle == TITLE_STYLE_JP  ? "japanese" : "auto");
+        now = Pc_TitleStyle();
+        if (g_PcConfig.menuStyle == TITLE_STYLE_AUTO)
+            cprintf("menu style AUTO - this disc's own, %s", names[now]);
+        else
+            cprintf("menu style %s", names[now]);
+        if (was != g_PcConfig.menuStyle && !Pc_TitleStyleApply())
+            cprintf("  shows next time the title screen is up");
+    } else if (strcmp(cmd, "INFAMMO") == 0 || strcmp(cmd, "INFINITEAMMO") == 0) {
+        extern int g_PcInfiniteAmmo;
+        g_PcInfiniteAmmo = (arg[0] == '1') ? 1 : (arg[0] == '0') ? 0 : !g_PcInfiniteAmmo;
+        cprintf("infinite ammo %s%s", g_PcInfiniteAmmo ? "ON" : "OFF",
+                g_PcInfiniteAmmo ? " (guns you own fire without spending rounds)" : "");
+    } else if (strcmp(cmd, "NOTARGET") == 0) {
+        extern int g_DebugNoTarget;
+        g_DebugNoTarget = (arg[0] == '1') ? 1 : (arg[0] == '0') ? 0 : !g_DebugNoTarget;
+        cprintf("enemies ignore Harry %s", g_DebugNoTarget ? "ON" : "OFF");
+    } else if (strcmp(cmd, "FREECAM") == 0) {
+        extern void Pc_FreeCam_Set(int on);
+        extern int  g_DebugCamEnabled;
+        int on = (arg[0] == '1') ? 1 : (arg[0] == '0') ? 0 : !g_DebugCamEnabled;
+        Pc_FreeCam_Set(on);
+        cprintf("free camera %s%s", g_DebugCamEnabled ? "ON" : "OFF",
+                g_DebugCamEnabled ? " - mouse look, WASD, Space/C, Shift fast" : "");
+    } else if (strcmp(cmd, "TEXTURETOOL") == 0 || strcmp(cmd, "LOCATIONMARKER") == 0) {
+        /* Free camera with a mouse pointer; a left click selects the texture
+         * of the surface under it. The old name still works. */
+        extern int  g_PcLocationMarker;
+        extern void Pc_LocMarker_Set(int on);
+        Pc_LocMarker_Set((arg[0] == '1') ? 1 : (arg[0] == '0') ? 0 : !g_PcLocationMarker);
+        cprintf("texture tool %s%s", g_PcLocationMarker ? "ON" : "OFF",
+                g_PcLocationMarker ? " - close the console, left click selects, hold right mouse to look" : "");
+    } else if (strcmp(cmd, "RTREFLECTIONS") == 0) {
+        extern int g_PsyX_UseRtReflections;
+        extern const char* GR_RtShadowStatus(void);
+        extern int Pc_Rt_MaterialCount(void);
+        if (arg[0]) {
+            g_PcConfig.rtReflections = atoi(arg) ? 1 : 0;
+            PcConfig_SaveKeyValue("rt_reflections", g_PcConfig.rtReflections ? "1" : "0");
+            Pc_Rt_ConsoleEffectSet(g_PcConfig.rtReflections);
+        }
+        cprintf("ray-traced reflections: %s (%s); %d materials in rt_materials.txt",
+                g_PsyX_UseRtReflections ? "on" : "off", GR_RtShadowStatus(), Pc_Rt_MaterialCount());
+    } else if (strcmp(cmd, "RTMATERIALS") == 0) {
+        /* Re-read gamedata/rt_materials.txt without restarting. */
+        extern void Pc_Rt_MaterialsLoad(void);
+        extern int  Pc_Rt_MaterialCount(void);
+        extern void Pc_Rt_LogTextures(void);
+        Pc_Rt_MaterialsLoad();
+        Pc_Rt_LogTextures();
+        cprintf("reflective materials reloaded: %d (this map's textures are listed in the log)", Pc_Rt_MaterialCount());
+    } else if (strcmp(cmd, "COLLVIS") == 0) {
+        extern int g_CollVisEnabled;
+        g_CollVisEnabled = (arg[0] == '1') ? 1 : (arg[0] == '0') ? 0 : !g_CollVisEnabled;
+        cprintf("collision visualizer %s", g_CollVisEnabled ? "ON" : "OFF");
+    } else if (strcmp(cmd, "FASTFORWARD") == 0 || strcmp(cmd, "FF") == 0) {
+        /* The sticky flag the Quick Options row drives, not the Ctrl+F5 hold. */
+        extern int g_PcFastForward;
+        g_PcFastForward = (arg[0] == '1') ? 1 : (arg[0] == '0') ? 0 : !g_PcFastForward;
+        cprintf("fast forward %s", g_PcFastForward ? "ON" : "OFF");
+    } else if (strcmp(cmd, "WIREFRAME") == 0) {
+        extern int g_dbg_wireframeMode;
+        g_dbg_wireframeMode = (arg[0] == '1') ? 1 : (arg[0] == '0') ? 0 : !g_dbg_wireframeMode;
+        cprintf("wireframe %s", g_dbg_wireframeMode ? "ON" : "OFF");
+    } else if (strcmp(cmd, "NOTEX") == 0) {
+        extern int g_dbg_texturelessMode;
+        g_dbg_texturelessMode = (arg[0] == '1') ? 1 : (arg[0] == '0') ? 0 : !g_dbg_texturelessMode;
+        cprintf("textures %s", g_dbg_texturelessMode ? "OFF" : "ON");
     } else if (strcmp(cmd, "NOCLIP") == 0) {
         g_DebugNoWallCollision = !g_DebugNoWallCollision;
         cprintf("noclip %s", g_DebugNoWallCollision ? "ON" : "OFF");
@@ -1164,6 +1954,19 @@ void Pc_ConsoleExec(const char* line)
             }
         }
         cprintf("crosshair size: %d%% (25..125)", (int)(g_PcConfig.crosshairSize + 0.5f));
+    } else if (strcmp(cmd, "TEXTSIZE") == 0) {
+        if (arg[0]) {
+            float v = (float)atof(arg);
+            if (v < 100.0f) v = 100.0f;
+            if (v > 150.0f) v = 150.0f;
+            g_PcConfig.textSize = v;
+            {
+                char buf[16];
+                snprintf(buf, sizeof(buf), "%d", (int)(v + 0.5f));
+                PcConfig_SaveKeyValue("text_size", buf);
+            }
+        }
+        cprintf("text size: %d%% (100..150, subtitles and messages)", (int)(g_PcConfig.textSize + 0.5f));
     } else if (strcmp(cmd, "OBST") == 0) {
         extern int g_PcObstacleCollision;
         if (arg[0]) g_PcObstacleCollision = atoi(arg) ? 1 : 0;
@@ -1176,6 +1979,14 @@ void Pc_ConsoleExec(const char* line)
         extern int g_PcSlopeAlphaFix;
         if (arg[0]) g_PcSlopeAlphaFix = atoi(arg) ? 1 : 0;
         cprintf("slope-alpha invisible-wall fix: %s", g_PcSlopeAlphaFix ? "ON (capped)" : "OFF (original)");
+    } else if (strcmp(cmd, "VFINDOOR") == 0) {
+        /* No menu row: the volumetric fog in lit interiors is on by default. */
+        if (arg[0])
+        {
+            g_PcConfig.volFogIndoor = atoi(arg) ? 1 : 0;
+            PcConfig_SaveKeyValue("vol_fog_indoor", g_PcConfig.volFogIndoor ? "1" : "0");
+        }
+        cprintf("volumetric fog in lit interiors: %s", g_PcConfig.volFogIndoor ? "ON" : "OFF");
     } else if (strcmp(cmd, "VFOV") == 0) {
         extern float g_PsxWorldVScale;
         if (arg[0]) g_PsxWorldVScale = (float)atof(arg);
@@ -1235,6 +2046,61 @@ void Pc_ConsoleExec(const char* line)
             g_PcConfig.drawDistancePct = (v < 25) ? 25 : ((v > 200) ? 200 : v);
         }
         cprintf("draw distance: %d%% (25..200; config key draw_distance_pct)", g_PcConfig.drawDistancePct);
+    } else if (strcmp(cmd, "WHOLEMAP") == 0) {
+        /* Live, not saved. */
+        int on;
+        if (strncmp(arg, "PROBE", 5) == 0 || strncmp(arg, "probe", 5) == 0) {
+            extern int g_PsxWholeMapProbe;
+            g_PsxWholeMapProbe = 2;
+            cprintf("whole map: one-frame [WMPROBE] queued (see the log)");
+            return;
+        }
+        if (strncmp(arg, "FAST", 4) == 0) {
+            extern int g_PcWholeMapFast;
+            const char* v = arg + 4;
+            while (*v == ' ') v++;
+            g_PcWholeMapFast = (*v == '0') ? 0 : ((*v == '1') ? 1 : !g_PcWholeMapFast);
+            cprintf("whole map fast far path: %s", g_PcWholeMapFast ? "ON" : "OFF (all chunks through the PSX path)");
+            return;
+        }
+        if (strncmp(arg, "GPU", 3) == 0) {
+            extern int g_PcWholeMapGpu;
+            const char* v = arg + 3;
+            while (*v == ' ') v++;
+            g_PcWholeMapGpu = (*v == '0') ? 0 : ((*v == '1') ? 1 : !g_PcWholeMapGpu);
+            cprintf("whole map GPU far meshes: %s", g_PcWholeMapGpu ? "ON" : "OFF (far quads built on the CPU)");
+            return;
+        }
+        if (strncmp(arg, "LAYER", 5) == 0) {
+            extern float g_PsxFarLayerK;
+            const char* v = arg + 5;
+            while (*v == ' ') v++;
+            if (*v) g_PsxFarLayerK = (float)atof(v);
+            cprintf("whole map far layer bias: %.4f (0 = none; default 0.0625)", g_PsxFarLayerK);
+            return;
+        }
+        if (strncmp(arg, "DEPTH", 5) == 0 || strncmp(arg, "depth", 5) == 0) {
+            extern int g_PsxWholeMapFarDepth;
+            const char* v = arg + 5;
+            while (*v == ' ') v++;
+            g_PsxWholeMapFarDepth = (*v == '0') ? 0 : ((*v == '1') ? 1 : !g_PsxWholeMapFarDepth);
+            cprintf("whole map far depth test: %s", g_PsxWholeMapFarDepth ? "ON" : "OFF (painter order)");
+            return;
+        }
+        if (strncmp(arg, "AUTO", 4) == 0 || strncmp(arg, "auto", 4) == 0) on = 2;
+        else if (arg[0] == '1') on = 1;
+        else if (arg[0] == '0') on = 0;
+        else on = !g_PcConfig.wholeMapExteriors;
+        g_PcConfig.wholeMapExteriors = on;
+        cprintf("whole map: %s (engaged here: %s)%s", on == 2 ? "AUTO (on below fogstr 1.0)" : (on ? "ON" : "OFF"),
+                Pc_WholeMapDrawActive() ? "yes" : "no",
+                (on && !(g_PcConfig.preloadChunks && g_PcConfig.residentTextures))
+                    ? " -- needs preload_chunks=1 and resident_textures=1" : "");
+        {
+            extern int g_PsxUsePgxp;
+            if (on && !g_PsxUsePgxp)
+                cprintf("distant geometry needs PGXP: pgxp 1");
+        }
     } else if (strcmp(cmd, "FOGDIST") == 0) {
         /* Push the fog planes out (or in). Indoors the fog is BLACK, so this is
          * also the "see further in the sewers" knob: the wall of black is the fog
@@ -1267,6 +2133,148 @@ void Pc_ConsoleExec(const char* line)
         if (arg[0]) g_PsyX_ShadowMapSize = atoi(arg);
         cprintf("flashlight shadow map: %dx%d (256..8192; default 1024)",
                 g_PsyX_ShadowMapSize, g_PsyX_ShadowMapSize);
+    } else if (strcmp(cmd, "RTSHADOWS") == 0) {
+        /* Ray-traced flashlight shadows. The tracer starts on the first frame
+         * that wants it, so the status line may still read "not started". */
+        extern int g_PsyX_UseRtShadows;
+        extern const char* GR_RtShadowStatus(void);
+        if (arg[0]) {
+            g_PcConfig.rtShadows = atoi(arg) ? 1 : 0;
+            PcConfig_SaveKeyValue("rt_shadows", g_PcConfig.rtShadows ? "1" : "0");
+            Pc_Rt_ConsoleEffectSet(g_PcConfig.rtShadows);
+        }
+        cprintf("ray-traced shadows: %s (%s); needs a flashlight mode with shadows",
+                g_PsyX_UseRtShadows ? "on" : "off", GR_RtShadowStatus());
+    } else if (strcmp(cmd, "RTAO") == 0) {
+        /* Ray-traced ambient occlusion: "rtao 0|1", or "rtao <strength 0..1> [rays 1..16] [radius]". */
+        extern void        Pc_Rt_ApplyConfig(void);
+        extern const char* GR_RtShadowStatus(void);
+        if (arg[0]) {
+            float strength = -1.0f, radius = -1.0f;
+            int   rays = -1;
+            char  b[16];
+            int   n = sscanf(arg, "%f %d %f", &strength, &rays, &radius);
+            if (n >= 1 && (strcmp(arg, "0") == 0 || strcmp(arg, "1") == 0)) {
+                g_PcConfig.rtAo = atoi(arg);
+            } else if (n >= 1) {
+                g_PcConfig.rtAo         = 1;
+                g_PcConfig.rtAoStrength = (strength < 0.0f) ? 0.0f : ((strength > 1.0f) ? 1.0f : strength);
+                snprintf(b, sizeof(b), "%.2f", g_PcConfig.rtAoStrength);
+                PcConfig_SaveKeyValue("rt_ao_strength", b);
+                if (n >= 2) {
+                    g_PcConfig.rtAoSamples = (rays < 1) ? 1 : ((rays > 16) ? 16 : rays);
+                    snprintf(b, sizeof(b), "%d", g_PcConfig.rtAoSamples);
+                    PcConfig_SaveKeyValue("rt_ao_samples", b);
+                }
+                if (n >= 3) {
+                    g_PcConfig.rtAoRadius = (radius < 8.0f) ? 8.0f : ((radius > 2000.0f) ? 2000.0f : radius);
+                    snprintf(b, sizeof(b), "%.0f", g_PcConfig.rtAoRadius);
+                    PcConfig_SaveKeyValue("rt_ao_radius", b);
+                }
+            }
+            PcConfig_SaveKeyValue("rt_ao", g_PcConfig.rtAo ? "1" : "0");
+            Pc_Rt_ConsoleEffectSet(g_PcConfig.rtAo);
+        }
+        cprintf("ray-traced ambient occlusion: %s, strength %.2f, %d rays, radius %.0f (%s)",
+                g_PcConfig.rtAo ? "on" : "off", g_PcConfig.rtAoStrength, g_PcConfig.rtAoSamples, g_PcConfig.rtAoRadius,
+                GR_RtShadowStatus());
+    } else if (strcmp(cmd, "RTGI") == 0) {
+        /* Bounce light: "rtgi 0|1", "rtgi <strength 0..10> [rays 1..8]", or
+         * "rtgi +" / "rtgi -" to step the strength by 0.5 (bindable). */
+        extern void        Pc_Rt_ApplyConfig(void);
+        extern const char* GR_RtShadowStatus(void);
+        if ((arg[0] == '+' || arg[0] == '-') && arg[1] == '\0') {
+            char  b[16];
+            float v = g_PcConfig.rtGiStrength + ((arg[0] == '+') ? 0.5f : -0.5f);
+            g_PcConfig.rtGi         = 1;
+            g_PcConfig.rtGiStrength = (v < 0.0f) ? 0.0f : ((v > 10.0f) ? 10.0f : v);
+            snprintf(b, sizeof(b), "%.2f", g_PcConfig.rtGiStrength);
+            PcConfig_SaveKeyValue("rt_gi_strength", b);
+            PcConfig_SaveKeyValue("rt_gi", "1");
+            Pc_Rt_ConsoleEffectSet(1);
+        } else if (arg[0]) {
+            float strength = -1.0f;
+            int   rays = -1;
+            char  b[16];
+            int   n = sscanf(arg, "%f %d", &strength, &rays);
+            if (n >= 1 && (strcmp(arg, "0") == 0 || strcmp(arg, "1") == 0)) {
+                g_PcConfig.rtGi = atoi(arg);
+            } else if (n >= 1) {
+                g_PcConfig.rtGi         = 1;
+                g_PcConfig.rtGiStrength = (strength < 0.0f) ? 0.0f : ((strength > 10.0f) ? 10.0f : strength);
+                snprintf(b, sizeof(b), "%.2f", g_PcConfig.rtGiStrength);
+                PcConfig_SaveKeyValue("rt_gi_strength", b);
+                if (n >= 2) {
+                    g_PcConfig.rtGiSamples = (rays < 1) ? 1 : ((rays > 8) ? 8 : rays);
+                    snprintf(b, sizeof(b), "%d", g_PcConfig.rtGiSamples);
+                    PcConfig_SaveKeyValue("rt_gi_samples", b);
+                }
+            }
+            PcConfig_SaveKeyValue("rt_gi", g_PcConfig.rtGi ? "1" : "0");
+            Pc_Rt_ConsoleEffectSet(g_PcConfig.rtGi);
+        }
+        cprintf("ray-traced bounce light: %s, strength %.2f, %d rays (%s); needs the flashlight or the match lit",
+                g_PcConfig.rtGi ? "on" : "off", g_PcConfig.rtGiStrength, g_PcConfig.rtGiSamples, GR_RtShadowStatus());
+    } else if (strcmp(cmd, "RTDENOISE") == 0) {
+        /* Blending ray-traced shadows and occlusion over frames: "rtdenoise 0|1". */
+        extern void        Pc_Rt_ApplyConfig(void);
+        if (arg[0]) {
+            g_PcConfig.rtDenoise = atoi(arg) ? 1 : 0;
+            PcConfig_SaveKeyValue("rt_denoise", g_PcConfig.rtDenoise ? "1" : "0");
+            Pc_Rt_ApplyConfig();
+        }
+        cprintf("ray tracing frame blending: %s", g_PcConfig.rtDenoise ? "on" : "off");
+    } else if (strcmp(cmd, "RT") == 0 || strcmp(cmd, "RTX") == 0) {
+        /* All ray tracing off and back on, for a before-and-after: "rt"
+         * flips it, "rt 0" / "rt 1". Nothing is saved: on is what the
+         * config says, or RT Ultra's ray tracing where it has none. Bindable
+         * ("bind F7 RT"). The old name "rtx" still works, for binds made with it. */
+        extern int  g_PsyX_UseRtShadows, g_PsyX_UseRtReflections, g_PsyX_UseRtAo;
+        extern int  g_PsyX_RtShadowSamples, g_PsyX_RtAoSamples, g_PsyX_RtScaleDiv;
+        extern void Pc_Rt_ApplyConfig(void);
+        const int   now = g_PsyX_UseRtShadows || g_PsyX_UseRtReflections || g_PsyX_UseRtAo;
+        const int   on  = arg[0] ? (atoi(arg) != 0) : !now;
+        if (!on) {
+            g_PsyX_UseRtShadows = g_PsyX_UseRtReflections = g_PsyX_UseRtAo = 0;
+        } else {
+            Pc_Rt_ApplyConfig();
+            if (!g_PsyX_UseRtShadows && !g_PsyX_UseRtReflections && !g_PsyX_UseRtAo) {
+                g_PsyX_UseRtShadows = g_PsyX_UseRtReflections = g_PsyX_UseRtAo = 1;
+                g_PsyX_RtShadowSamples = 8;
+                g_PsyX_RtAoSamples     = 8;
+                g_PsyX_RtScaleDiv      = 1;
+            }
+        }
+        cprintf("ray tracing %s (shadows %d, reflections %d, ambient occlusion %d)", on ? "ON" : "OFF",
+                g_PsyX_UseRtShadows, g_PsyX_UseRtReflections, g_PsyX_UseRtAo);
+    } else if (strcmp(cmd, "RTHALF") == 0) {
+        extern void Pc_Rt_ApplyConfig(void);
+        if (arg[0]) {
+            g_PcConfig.rtHalfRes = atoi(arg) ? 1 : 0;
+            PcConfig_SaveKeyValue("rt_half_resolution", g_PcConfig.rtHalfRes ? "1" : "0");
+            Pc_Rt_ApplyConfig();
+        }
+        cprintf("ray tracing at half size: %s", g_PcConfig.rtHalfRes ? "on" : "off");
+    } else if (strcmp(cmd, "RTSAMPLES") == 0) {
+        extern int g_PsyX_RtShadowSamples;
+        if (arg[0]) {
+            char b[16];
+            int v = atoi(arg);
+            g_PcConfig.rtShadowSamples = g_PsyX_RtShadowSamples = (v < 1) ? 1 : ((v > 16) ? 16 : v);
+            snprintf(b, sizeof(b), "%d", g_PsyX_RtShadowSamples);
+            PcConfig_SaveKeyValue("rt_shadow_samples", b);
+        }
+        cprintf("shadow rays per pixel: %d (1..16; default 4)", g_PsyX_RtShadowSamples);
+    } else if (strcmp(cmd, "RTSOFT") == 0) {
+        extern float g_PsyX_RtShadowSoftness;
+        if (arg[0]) {
+            char b[24];
+            float v = (float)atof(arg);
+            g_PcConfig.rtShadowSoftness = g_PsyX_RtShadowSoftness = (v < 0.0f) ? 0.0f : ((v > 200.0f) ? 200.0f : v);
+            snprintf(b, sizeof(b), "%.2f", g_PsyX_RtShadowSoftness);
+            PcConfig_SaveKeyValue("rt_shadow_softness", b);
+        }
+        cprintf("ray-traced shadow softness: %.2f (lens radius; 0 = hard; default 10)", g_PsyX_RtShadowSoftness);
     } else if (strcmp(cmd, "CUTSHIFT") == 0) {
         extern float g_PsxCutsceneVShift;
         if (arg[0]) g_PsxCutsceneVShift = (float)atof(arg);
@@ -1295,6 +2303,40 @@ void Pc_ConsoleExec(const char* line)
         extern float g_pgxpWeldWRatio;
         if (arg[0]) g_pgxpWeldWRatio = (float)atof(arg);
         cprintf("PGXP weld depth ratio: %.3f", g_pgxpWeldWRatio);
+    } else if (strcmp(cmd, "FLASHLIGHTAIM") == 0) {
+        /* Acts on the camera in use: first person (flashlight_follow_aim_fps,
+         * the beam follows the view) or Thirdperson / Over-the-Shoulder
+         * (flashlight_follow_aim, the aim while a weapon is readied, otherwise
+         * only the camera's pitch). Off keeps Harry's torso direction. */
+        extern int  g_PcFpsCam;
+        int*        v   = g_PcFpsCam ? &g_PcConfig.flashlightFollowAimFps : &g_PcConfig.flashlightFollowAim;
+        const char* key = g_PcFpsCam ? "flashlight_follow_aim_fps" : "flashlight_follow_aim";
+
+        if (arg[0] == '1')      *v = 1;
+        else if (arg[0] == '0') *v = 0;
+        else                    *v = !*v;
+        PcConfig_SaveKeyValue(key, *v ? "1" : "0");
+        cprintf("flashlight follows the %s: %s", g_PcFpsCam ? "first-person view" : "third-person aim", *v ? "ON" : "OFF");
+    } else if (strcmp(cmd, "WEATHERHZ") == 0) {
+        if (arg[0]) g_PcConfig.weatherSimHz = (atoi(arg) == 30) ? 30 : 60;
+        cprintf("Weather (rain/snow) simulation: %d Hz%s", g_PcConfig.weatherSimHz,
+                g_PcConfig.weatherSimHz == 30 ? " (original console cadence)" : " (per rendered frame)");
+    } else if (strcmp(cmd, "VOIDPROBE") == 0) {
+        /* One-shot: the renderer prints the clear bytes, the fog uniform and a
+         * colour histogram of the top rows of the scene target and of the window
+         * on the next frame. Stand looking at the far void with a lamp post in
+         * view and run it. */
+        extern int   g_PsxVoidProbeArmed;
+        extern float g_PsyX_FogColor[3];
+        extern int   g_cfg_psxDither, g_cfg_tonemap, g_cfg_postProcess;
+        g_PsxVoidProbeArmed = 1;
+        /* cprintf only reaches the overlay; the log is what gets sent back. */
+        SH_DBG("[VOIDPROBE] armed: background2dColor=(%d,%d,%d) shaderFog=(%.2f,%.2f,%.2f)/255 psxDither=%d tonemap=%d post=%d fogStrength=%.3f gameState=%d sysState=%d",
+               g_GameWork.background2dColor.r, g_GameWork.background2dColor.g, g_GameWork.background2dColor.b,
+               g_PsyX_FogColor[0] * 255.0f, g_PsyX_FogColor[1] * 255.0f, g_PsyX_FogColor[2] * 255.0f,
+               g_cfg_psxDither, g_cfg_tonemap, g_cfg_postProcess, g_PcConfig.fogStrength,
+               (int)g_GameWork.gameState, (int)g_SysWork.sysState);
+        cprintf("[VOIDPROBE] armed -- readback lands in the log on the next frame");
     } else if (strcmp(cmd, "PGXPEDGE") == 0) {
         extern float g_PgxpEdgeMax;
         if (arg[0]) g_PgxpEdgeMax = (float)atof(arg);
@@ -1343,6 +2385,13 @@ void Pc_ConsoleExec(const char* line)
         else if (arg[0] == '0') g_PsxPgxpWorldDepth = 0;
         else g_PsxPgxpWorldDepth = !g_PsxPgxpWorldDepth;
         cprintf("PGXP world depth channel: %s", g_PsxPgxpWorldDepth ? "ON" : "OFF");
+    } else if (strcmp(cmd, "PGXPACTORDEPTH") == 0) {
+        /* OFF gives each character prim one flat depth again. */
+        extern int g_PsxPgxpActorDepth;
+        if (arg[0] == '1') g_PsxPgxpActorDepth = 1;
+        else if (arg[0] == '0') g_PsxPgxpActorDepth = 0;
+        else g_PsxPgxpActorDepth = !g_PsxPgxpActorDepth;
+        cprintf("PGXP character depth: %s", g_PsxPgxpActorDepth ? "ON" : "OFF");
     } else if (strcmp(cmd, "PGXPWALLBIAS") == 0) {
         /* Writer-side far-push margin M (SZ units) on world geometry. */
         extern int g_PsxPgxpWorldFarBias;
@@ -1384,15 +2433,79 @@ void Pc_ConsoleExec(const char* line)
         else if (arg[0] == '0') g_PcFastBlockingLoads = 0;
         else g_PcFastBlockingLoads = !g_PcFastBlockingLoads;
         cprintf("fast blocking loads: %s", g_PcFastBlockingLoads ? "ON (disk speed)" : "OFF (PSX CD pace)");
+    } else if (strcmp(cmd, "LOADPACE") == 0) {
+        /* Harry-running loading screen: one step of Harry and the blur every N
+         * vblanks, each capped at 1/30 s, which is what turns his run into the
+         * console's jog. 2 (30 fps, full speed) is the default; 0 or 1
+         * steps every frame at full speed. The load itself is never slowed. */
+        extern s32 g_PcLoadScreenPaceVblanks;
+        if (arg[0]) g_PcLoadScreenPaceVblanks = atoi(arg);
+        if (g_PcLoadScreenPaceVblanks < 0)  g_PcLoadScreenPaceVblanks = 0;
+        if (g_PcLoadScreenPaceVblanks > 12) g_PcLoadScreenPaceVblanks = 12;
+        if (g_PcLoadScreenPaceVblanks <= 1)
+            cprintf("loading screen pace: every frame, full speed");
+        else
+            cprintf("loading screen pace: a step every %d vblanks (%.0f fps), Harry at %.0f%% speed",
+                    (int)g_PcLoadScreenPaceVblanks, 60.0 / g_PcLoadScreenPaceVblanks,
+                    100.0 * (g_PcLoadScreenPaceVblanks > 2 ? 2.0 : (double)g_PcLoadScreenPaceVblanks) / g_PcLoadScreenPaceVblanks);
+    } else if (strcmp(cmd, "LOADMIN") == 0) {
+        /* Minimum time the Harry-running loading screen stays up, in seconds.
+         * The load finishes underneath; the new area waits before its music
+         * starts. 0 = no minimum. Persists to config.cfg. */
+        extern s32 g_PcLoadScreenMinVblanks;
+        if (arg[0]) {
+            float v = (float)atof(arg);
+            if (v < 0.0f)  v = 0.0f;
+            if (v > 10.0f) v = 10.0f;
+            g_PcConfig.loadScreenMin = v;
+            g_PcLoadScreenMinVblanks = (s32)(v * 60.0f + 0.5f);
+            {
+                char buf[16];
+                snprintf(buf, sizeof(buf), "%.1f", v);
+                PcConfig_SaveKeyValue("load_screen_min", buf);
+            }
+        }
+        cprintf("loading screen minimum: %.1f s", g_PcLoadScreenMinVblanks / 60.0);
+    } else if (strcmp(cmd, "FBEXACT") == 0) {
+        /* Loading-screen trail and door fade: 1 = pixel-exact store (lossless,
+         * sharp store, persistence set by FBDAMP), 0 = the old filtered loop
+         * whose gain is FBDAMP's first number. Bare toggles. */
+        extern int g_PsxFeedbackExact;
+        if (arg[0] == '0' || arg[0] == '1')
+            g_PsxFeedbackExact = (arg[0] == '1');
+        else
+            g_PsxFeedbackExact = !g_PsxFeedbackExact;
+        cprintf("loading trail: %s", g_PsxFeedbackExact ? "sharp (pixel-exact store)" : "soft (old filtered store)");
+    } else if (strcmp(cmd, "FBSCREEN") == 0) {
+        /* Framebuffer feedback at render resolution: 1 = the loading trail,
+         * door fade, dream overlays and soft focus read a 1:1 capture of the
+         * frame with the PS1's 5-bit arithmetic, 0 = the 320x224 VRAM store
+         * (a blocky or soft ghost under a sharp scene). Bare toggles. */
+        extern int g_PsxFeedbackScreen;
+        if (arg[0] == '0' || arg[0] == '1')
+            g_PsxFeedbackScreen = (arg[0] == '1');
+        else
+            g_PsxFeedbackScreen = !g_PsxFeedbackScreen;
+        cprintf("framebuffer feedback: %s", g_PsxFeedbackScreen ? "render resolution" : "320x224 VRAM store");
     } else if (strcmp(cmd, "FBDAMP") == 0) {
         /* Gain of the framebuffer-feedback loop that produces the door out-fade
-         * and the loading-screen trail. 0.5 = shipped; ~0.996 (255/256) is
-         * retail-length decay but diverged to a grey field last time it was
-         * tried, so it is tunable here rather than baked in. */
+         * and the loading-screen trail. 1.0 = the hardware loop (the opaque
+         * copy is identity, the 127/128 frames take one 5-bit level off); lower
+         * fades the trail faster than a PS1 does. */
+        /* Second argument is the gain for a BLENDING reader (the dream
+         * overlays), which is unity by default because the overlay's own 50/50
+         * composite is already the decay hardware relies on. */
         extern float g_PsxFeedbackDamp;
+        extern float g_PsxFeedbackDampBlend;
         if (arg[0]) g_PsxFeedbackDamp = (float)atof(arg);
-        cprintf("framebuffer feedback damp: %.4f (0.5=shipped, 0.996=retail-length fade)",
-                g_PsxFeedbackDamp);
+        {
+            const char* second = arg;
+            while (*second && *second != ' ') second++;
+            while (*second == ' ') second++;
+            if (*second) g_PsxFeedbackDampBlend = (float)atof(second);
+        }
+        cprintf("framebuffer feedback damp: %.4f opaque (loading trail), %.4f blended (dream overlays)",
+                g_PsxFeedbackDamp, g_PsxFeedbackDampBlend);
     } else if (strcmp(cmd, "CULL") == 0) {
         /* Retail gates each chunk's model buffers on a baked per-subcell PVS
          * slice plus a frustum test; disable_culling skips both (exterior maps).
@@ -1404,6 +2517,12 @@ void Pc_ConsoleExec(const char* line)
         cprintf("chunk visibility culling: %s (disable_culling=%d)",
                 g_PcConfig.disableCulling ? "OFF (draw everything)" : "ON (retail PVS + frustum)",
                 g_PcConfig.disableCulling);
+    } else if (strcmp(cmd, "NIGHTCULL") == 0) {
+        extern int g_PcNightCull;
+        if (arg[0] == '1') g_PcNightCull = 1;
+        else if (arg[0] == '0') g_PcNightCull = 0;
+        else g_PcNightCull = !g_PcNightCull;
+        cprintf("night cull (drop world faces the dark hides): %s", g_PcNightCull ? "ON" : "OFF");
     } else if (strcmp(cmd, "POLYSIZECULL") == 0) {
         /* PSX GPU parity: hardware rejects triangles whose screen bbox exceeds
          * 1023x511; drawing them is the wedge-poly corruption. Off = A/B the
@@ -1443,6 +2562,22 @@ void Pc_ConsoleExec(const char* line)
         g_PcConfig.usePgxp = g_PsxUsePgxp ? 1 : 0;
         PcConfig_SaveKeyValue("use_pgxp", g_PsxUsePgxp ? "1" : "0");
         cprintf("PGXP %s (perspective-correct, WIP)", g_PsxUsePgxp ? "ON" : "OFF");
+    } else if (strcmp(cmd, "PGXPSNOW") == 0) {
+        extern int g_PsyX_PgxpSnow, g_PsxUsePgxp;
+        if (arg[0] == '1') g_PcConfig.pgxpSnow = 1;
+        else if (arg[0] == '0') g_PcConfig.pgxpSnow = 0;
+        else g_PcConfig.pgxpSnow = !g_PcConfig.pgxpSnow; /* bare "pgxpsnow" toggles */
+        g_PsyX_PgxpSnow = g_PcConfig.pgxpSnow;
+        PcConfig_SaveKeyValue("pgxp_snow", g_PcConfig.pgxpSnow ? "1" : "0");
+        cprintf("PGXP affects snow: %s%s", g_PcConfig.pgxpSnow ? "ON" : "OFF",
+                g_PsxUsePgxp ? "" : " (no effect while PGXP is off)");
+    } else if (strcmp(cmd, "PGXPDBG") == 0) {
+        /* Diagnostic: switch off one PGXP subsystem at a time with PGXP still on. */
+        extern int g_PsxPgxpDbg;
+        if (arg[0]) g_PsxPgxpDbg = atoi(arg);
+        cprintf("pgxpdbg %d: 1=no precise verts 2=legacy depth 4=opaque alpha 8=no world split 16=no exact twin 32=precise from MAC 64=W=1 128=integer xy", g_PsxPgxpDbg);
+    } else if (strcmp(cmd, "GPUBENCH") == 0) {
+        cmd_gpubench();
     } else if (strcmp(cmd, "WORLDDEPTH") == 0) {
         /* worlddepth 0|1 -- depth function for static opaque world under PGXP.
          * 1 = GL_ALWAYS (paint order alone decides), 0 = GL_LEQUAL (a nearer
@@ -1453,6 +2588,83 @@ void Pc_ConsoleExec(const char* line)
         else if (arg[0] == '0') g_PsxWorldDepthAlways = 0;
         else g_PsxWorldDepthAlways = !g_PsxWorldDepthAlways;
         cprintf("world depth: %s", g_PsxWorldDepthAlways ? "ALWAYS (paint order)" : "LEQUAL (nearer wins)");
+    } else if (strcmp(cmd, "DAYTIMELIGHT") == 0) {
+        /* daytimelight [0|1] -- the flashlight and the match in rooms the game
+         * lights itself. Saved; takes hold at the next door or area. */
+        if (arg[0] == '1') g_PcConfig.daytimeFlashlight = 1;
+        else if (arg[0] == '0') g_PcConfig.daytimeFlashlight = 0;
+        else g_PcConfig.daytimeFlashlight = !g_PcConfig.daytimeFlashlight;
+        PcConfig_SaveKeyValue("daytime_flashlight", g_PcConfig.daytimeFlashlight ? "1" : "0");
+        cprintf("flashlight and match in lit areas: %s (from the next door or area)", g_PcConfig.daytimeFlashlight ? "ON" : "OFF");
+    } else if (strcmp(cmd, "NIGHT") == 0) {
+        /* night [0|1] -- a daylight area drawn with the night lighting of the
+         * late-game streets, flashlight on. Not saved. */
+        extern s32 g_PcNightOverride;
+        extern void Gfx_MapEffectsAssign(s_MapOverlayHdr* mapHdr);
+        extern void Game_TurnFlashlightOn(void);
+        if (arg[0] == '1') g_PcNightOverride = 1;
+        else if (arg[0] == '0') g_PcNightOverride = 0;
+        else g_PcNightOverride = !g_PcNightOverride;
+        Gfx_MapEffectsAssign((s_MapOverlayHdr*)&g_MapOverlayHdr);
+        if (g_PcNightOverride)
+            Game_TurnFlashlightOn();
+        cprintf("night in daylight areas: %s", g_PcNightOverride ? "ON" : "OFF");
+    } else if (strcmp(cmd, "PBRVIEW") == 0) {
+        /* pbrview [0-5|name] -- one PBR map drawn in place of the picture. */
+        static const char* names[6] = { "off", "normal", "occlusion", "roughness", "metal", "height" };
+        static int         view     = 0;
+        extern void        PsyX_SetPbrView(int view);
+        int                i, pick = -1;
+
+        if (arg[0] >= '0' && arg[0] <= '5')
+            pick = arg[0] - '0';
+        for (i = 0; i < 6 && pick < 0; i++)
+            if (arg[0] != '\0' && strncasecmp(arg, names[i], strlen(arg)) == 0)
+                pick = i;
+        view = (pick >= 0) ? pick : ((view + 1) % 6);
+        PsyX_SetPbrView(view);
+        cprintf("pbr view: %s (0 off, 1 normal, 2 occlusion, 3 roughness, 4 metal, 5 height)", names[view]);
+    } else if (strcmp(cmd, "MIXSHADER") == 0) {
+        /* mixshader 0|1 -- A/B for the all-format PSX program, which lets
+         * prims of different texture formats share one draw call. */
+        extern int g_PsxMixedShader;
+        if (arg[0] == '1') g_PsxMixedShader = 1;
+        else if (arg[0] == '0') g_PsxMixedShader = 0;
+        else g_PsxMixedShader = !g_PsxMixedShader;
+        cprintf("mixed-format shader: %s", g_PsxMixedShader ? "ON (fewer draw calls)" : "OFF (one program per format)");
+    } else if (strcmp(cmd, "FRAMEINTERP") == 0) {
+        /* frameinterp 0|1|2 [targetfps] -- 2 shows the reprojection error
+         * (black where the camera-motion estimate is right). */
+        extern int g_PsyX_FrameInterp, g_PsyX_FrameInterpTargetHz, g_PsyX_FrameInterpLastCount;
+        extern int g_PsxUsePgxp;
+        int mode = g_PsyX_FrameInterp, hz = g_PsyX_FrameInterpTargetHz;
+        char b[16];
+        if (arg[0] != 0) {
+            if (strncmp(arg, "check", 5) == 0 || strncmp(arg, "CHECK", 5) == 0) {
+                extern int g_PsyX_FrameInterpCheck;
+                g_PsyX_FrameInterpCheck = 12;
+                cprintf("frame interpolation: logging the next 12 ticks to the log ([FGCHK])");
+            } else
+            if (sscanf(arg, "%d %d", &mode, &hz) < 1) mode = !g_PsyX_FrameInterp;
+            if (mode < 0 || mode > 2) mode = 0;
+            if (hz < 0) hz = 0;
+            g_PcConfig.frameInterp    = g_PsyX_FrameInterp         = mode;
+            g_PcConfig.frameInterpFps = g_PsyX_FrameInterpTargetHz = hz;
+            snprintf(b, sizeof(b), "%d", mode); PcConfig_SaveKeyValue("frame_interp", b);
+            snprintf(b, sizeof(b), "%d", hz);   PcConfig_SaveKeyValue("frame_interp_fps", b);
+        }
+        cprintf("frame interpolation: %s, target %d fps%s, fps_cap %d, +%d frames last tick%s",
+                mode == 2 ? "ERROR VIEW" : mode ? "ON" : "OFF", hz, hz ? "" : " (display)",
+                g_PcConfig.fpsCap, g_PsyX_FrameInterpLastCount,
+                g_PsxUsePgxp ? "" : " -- needs PGXP on");
+    } else if (strcmp(cmd, "LEANSHADER") == 0) {
+        /* leanshader 0|1 -- A/B for the stripped PSX programs used while
+         * texture filtering and flashlight shadows are off. */
+        extern int g_PsyX_LeanShaders;
+        if (arg[0] == '1') g_PsyX_LeanShaders = 1;
+        else if (arg[0] == '0') g_PsyX_LeanShaders = 0;
+        else g_PsyX_LeanShaders = !g_PsyX_LeanShaders;
+        cprintf("lean shaders: %s", g_PsyX_LeanShaders ? "ON" : "OFF (full programs always)");
     } else if (strcmp(cmd, "FLMODE") == 0) {
         /* flmode 0..3 | classic | classicshadows | modern | modernshadows */
         int mode = g_PcConfig.flashlightMode;
@@ -1563,8 +2775,10 @@ void Pc_ConsoleExec(const char* line)
             if (mode < 0) {
                 cprintf("usage: AUDIOOUT auto|stereo|quad|51|71|hrtf");
             } else {
-                int live = PsyX_SPUAL_ApplyOutputMode(mode);
+                extern int Pc_Audio_ApplySpeakerLayout(void);
+                int live;
                 g_PcConfig.audioOutput = mode;
+                live = Pc_Audio_ApplySpeakerLayout();
                 PcConfig_SaveKeyValue("audio_output", kSpk[mode]);
                 if (!live)
                     cprintf("saved; this OpenAL build can't switch live - restart the game");
@@ -1573,6 +2787,37 @@ void Pc_ConsoleExec(const char* line)
         cprintf("speaker layout: %s active (requested %s)%s", kSpkUi[PsyX_SPUAL_GetOutputMode()],
                 kSpkUi[g_PcConfig.audioOutput],
                 PsyX_SPUAL_GetSurroundActive() ? " [surround routing ON]" : "");
+    } else if (strcmp(cmd, "MINIMAPNOMAP") == 0) {
+        /* Config-only minimap_show_without_map: with minimap_require_map on,
+         * 1 draws an empty panel with Harry's arrow before the area map is
+         * found (the old behaviour), 0 hides the minimap. Bare toggles.
+         * Persists to config.cfg. */
+        if (arg[0] == '0' || arg[0] == '1')
+            g_PcConfig.minimapShowWithoutMap = (arg[0] == '1');
+        else
+            g_PcConfig.minimapShowWithoutMap = !g_PcConfig.minimapShowWithoutMap;
+        PcConfig_SaveKeyValue("minimap_show_without_map",
+                              g_PcConfig.minimapShowWithoutMap ? "1" : "0");
+        cprintf("minimap before the map is found: %s",
+                g_PcConfig.minimapShowWithoutMap ? "empty panel + arrow" : "hidden");
+    } else if (strcmp(cmd, "DREAMBLUR") == 0) {
+        /* The dream/ghosting screen blur (Lisa, after Split Head, the
+         * otherworld rooms): full-screen prims sampling the previous frame out
+         * of the PSX display buffers. 0 leaves only the loading-screen trail,
+         * which uses the same store and has always been on. Bare toggles.
+         * Persists to config.cfg. */
+        {
+            extern int g_cfg_dreamFeedback;
+
+            if (arg[0] == '0' || arg[0] == '1')
+                g_PcConfig.dreamBlur = (arg[0] == '1');
+            else
+                g_PcConfig.dreamBlur = !g_PcConfig.dreamBlur;
+
+            g_cfg_dreamFeedback = g_PcConfig.dreamBlur;
+            PcConfig_SaveKeyValue("dream_blur", g_PcConfig.dreamBlur ? "1" : "0");
+            cprintf("dream screen blur: %s", g_PcConfig.dreamBlur ? "on" : "off");
+        }
     } else if (strcmp(cmd, "FOV") == 0) {
         /* First-person FOV (degrees, horizontal on the 4:3 frame). Same value
          * as the launcher slider / PC options row; persists to config.cfg.
@@ -1664,16 +2909,43 @@ void Pc_ConsoleExec(const char* line)
             if (v < 0) v = 0;
             g_DebugAnimKf     = v;
             g_DebugAnimKfView = 1; /* setting a frame implies viewing it */
-            cprintf("keyframe %d (max %d) - K toggles, , . step", g_DebugAnimKf, maxKf);
+            cprintf("keyframe %d (max %d) - kf toggles, , . step", g_DebugAnimKf, maxKf);
         } else {
-            cprintf("keyframe %d / %d (view %s)", g_DebugAnimKf, maxKf,
-                    g_DebugAnimKfView ? "ON" : "OFF");
+            g_DebugAnimKfView = !g_DebugAnimKfView;
+            cprintf("keyframe viewer %s (keyframe %d / %d)",
+                    g_DebugAnimKfView ? "ON" : "OFF", g_DebugAnimKf, maxKf);
+        }
+    } else if (strcmp(cmd, "SKININI") == 0) {
+        extern int Pc_SkinChara_ReloadSettings(void);
+        cprintf("re-read %d character .ini file(s)", Pc_SkinChara_ReloadSettings());
+    } else if (strcmp(cmd, "CHARMENU") == 0 || strcmp(cmd, "CMENU") == 0) {
+        /* Hosted by the quick menu, which runs its input and freezes the
+         * world under it, so open that first. Again from a key closes both. */
+        extern int  Pc_CharaSelect_IsOpen(void);
+        extern void Pc_CharaSelect_Open(void);
+        extern int  Pc_QuickOptions_IsOpen(void);
+        extern void Pc_QuickOptions_Toggle(void);
+        extern void Pc_QuickOptions_Close(void);
+        if (Pc_CharaSelect_IsOpen()) {
+            Pc_QuickOptions_Close();
+        } else {
+            if (!Pc_QuickOptions_IsOpen())
+                Pc_QuickOptions_Toggle();
+            if (Pc_QuickOptions_IsOpen())
+                Pc_CharaSelect_Open();
+            else
+                cprintf("Character Select is not available here");
         }
     } else if (strcmp(cmd, "PLAYAS") == 0) {
         extern int         Pc_PlayAs_SetByName(const char* name, int save);
         extern int         Pc_PlayAs_Current(void);
         extern const char* Pc_PlayAs_Label(int idx);
-        if (arg[0] != '\0') {
+        if (strcasecmp(arg, "next") == 0 || strcasecmp(arg, "previous") == 0 ||
+            strcasecmp(arg, "prev") == 0) {
+            extern int Pc_PlayAs_Cycle(int step);
+            int step = toupper((unsigned char)arg[0]) == 'N' ? 1 : -1;
+            cprintf("playing as %s", Pc_PlayAs_Label(Pc_PlayAs_Cycle(step)));
+        } else if (arg[0] != '\0') {
             if (Pc_PlayAs_SetByName(arg, 1)) {
                 cprintf("playing as %s", Pc_PlayAs_Label(Pc_PlayAs_Current()));
             } else {
@@ -1704,12 +2976,12 @@ void Pc_ConsoleExec(const char* line)
             char buf[16];
             float v = (float)atof(arg);
             if (v < 0.0f) v = 0.0f;
-            if (v > 3.0f) v = 3.0f;
+            if (v > 6.0f) v = 6.0f;
             *pv = v;
             snprintf(buf, sizeof(buf), "%.2f", v);
             PcConfig_SaveKeyValue(pkey, buf);
         }
-        cprintf("flashlight intensity%s: %.2f (0..3)", g_PcFpsCam ? " (fps)" : "", *pv);
+        cprintf("flashlight intensity%s: %.2f (0..6)", g_PcFpsCam ? " (fps)" : "", *pv);
     } else if (strcmp(cmd, "POSTINTENSITY") == 0 || strcmp(cmd, "POSTINT") == 0) {
         extern float g_cfg_postProcessIntensity;
         if (arg[0] != '\0') {
@@ -1722,6 +2994,24 @@ void Pc_ConsoleExec(const char* line)
             PcConfig_SaveKeyValue("post_process_intensity", buf);
         }
         cprintf("post-process intensity: %.2f (0..1)", g_cfg_postProcessIntensity);
+    } else if (strcmp(cmd, "BOSSSAVE") == 0) {
+        int on = (arg[0] == '1') ? 1 : (arg[0] == '0') ? 0 : !g_PcConfig.quickSaveBoss;
+        g_PcConfig.quickSaveBoss = on;
+        PcConfig_SaveKeyValue("quicksave_boss", on ? "1" : "0");
+        cprintf("quick save during boss fights %s", on ? "ON" : "OFF (the default)");
+    } else if (strcmp(cmd, "POSTSCALE") == 0) {
+        extern float g_cfg_postProcessScale;
+        if (arg[0] != '\0') {
+            char buf[16];
+            float v = (float)atof(arg);
+            if (v < 0.1f) v = 0.1f;
+            if (v > 1.0f) v = 1.0f;
+            g_cfg_postProcessScale      = v;
+            g_PcConfig.postProcessScale = v;
+            snprintf(buf, sizeof(buf), "%.2f", v);
+            PcConfig_SaveKeyValue("post_process_scale", buf);
+        }
+        cprintf("post-process scale: %.2f (0.1..1; 0.5 = grain, CRT mask and sharpen drawn at half the window's resolution)", g_cfg_postProcessScale);
     } else if (strcmp(cmd, "TMINTENSITY") == 0 || strcmp(cmd, "TMINT") == 0) {
         extern float g_cfg_tonemapIntensity;
         if (arg[0] != '\0') {

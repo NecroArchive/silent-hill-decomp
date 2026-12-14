@@ -13,6 +13,9 @@
 #include "maps/characters/ghost_child_alessa.h"
 #include "maps/characters/lisa.h"
 #include "maps/characters/player.h"
+#ifdef SH_PC_PORT
+#include "pc_mouse_cursor.h"
+#endif
 
 #include "../src/maps/chara_util.c" // 0x800D5CD8
 
@@ -998,10 +1001,21 @@ void func_800D94DC(void) // 0x800D94DC
         case 4:
             Event_BgTextureCmd(BgTextureCmd_Draw, 0, false);
 
+#ifdef SH_PC_PORT
+            Pc_MouseCursor_PuzzleOverride(&sharedData_800E2CA8_7_s01, &sharedData_800E2CAC_7_s01);
+            /* Stick integration was per RENDERED frame -- the cursor flew 8x
+             * faster at 240fps. Scale by dt (30fps norm), like the elevator. */
+            sharedData_800E2CA8_7_s01 += TIMESTEP_SCALE_30_FPS(g_DeltaTime, (g_Controller0->sticks_24.sticks_0.leftX * 16384) / 75);
+#else
             sharedData_800E2CA8_7_s01 += (g_Controller0->sticks_24.sticks_0.leftX * 16384) / 75;
+#endif
             sharedData_800E2CA8_7_s01  = CLAMP_RANGE(sharedData_800E2CA8_7_s01, Q12(-120.0f), Q12(120.0f));
 
+#ifdef SH_PC_PORT
+            sharedData_800E2CAC_7_s01 += TIMESTEP_SCALE_30_FPS(g_DeltaTime, (g_Controller0->sticks_24.sticks_0.leftY * 16384) / 75);
+#else
             sharedData_800E2CAC_7_s01 += (g_Controller0->sticks_24.sticks_0.leftY * 16384) / 75;
+#endif
             sharedData_800E2CAC_7_s01  = CLAMP_RANGE(sharedData_800E2CAC_7_s01, Q12(-120.0f), Q12(120.0f));
 
             Game_TimerUpdate();
@@ -1310,10 +1324,21 @@ void func_800D9C9C(void) // 0x800D9C9C
         case 9:
             Event_BgTextureCmd(BgTextureCmd_Draw, 0, false);
 
+#ifdef SH_PC_PORT
+            Pc_MouseCursor_PuzzleOverride(&sharedData_800E2CA8_7_s01, &sharedData_800E2CAC_7_s01);
+            /* Stick integration was per RENDERED frame -- the cursor flew 8x
+             * faster at 240fps. Scale by dt (30fps norm), like the elevator. */
+            sharedData_800E2CA8_7_s01 += TIMESTEP_SCALE_30_FPS(g_DeltaTime, (g_Controller0->sticks_24.sticks_0.leftX * 16384) / 75);
+#else
             sharedData_800E2CA8_7_s01 += (g_Controller0->sticks_24.sticks_0.leftX * 16384) / 75;
+#endif
             sharedData_800E2CA8_7_s01  = CLAMP_RANGE(sharedData_800E2CA8_7_s01, Q12(-80.0f), Q12(80.0f));
 
+#ifdef SH_PC_PORT
+            sharedData_800E2CAC_7_s01 += TIMESTEP_SCALE_30_FPS(g_DeltaTime, (g_Controller0->sticks_24.sticks_0.leftY * 16384) / 75);
+#else
             sharedData_800E2CAC_7_s01 += (g_Controller0->sticks_24.sticks_0.leftY * 16384) / 75;
+#endif
             sharedData_800E2CAC_7_s01  = CLAMP_RANGE(sharedData_800E2CAC_7_s01, Q12(-80.0f), Q12(80.0f));
 
             Game_TimerUpdate();
@@ -2492,7 +2517,11 @@ void Map_WorldObjectsUpdate(void) // 0x800DDCD4
     Collision_FlagBitsClear(CollisionTriggerFlag_All);
     Collision_FlagBitsSet(CollisionTriggerFlag_None);
 
+#ifdef SH_PC_PORT
+    if ((PLAYER_IN_MAP_CHUNK(vx, 1, -5, -1, -5) && PLAYER_IN_MAP_CHUNK(vz, 1, -3, -1, -3)) || Pc_CommonPickupInRange(&g_CommonWorldObjectPoses[0].position))
+#else
     if (PLAYER_IN_MAP_CHUNK(vx, 1, -5, -1, -5) && PLAYER_IN_MAP_CHUNK(vz, 1, -3, -1, -3))
+#endif
     {
         if (!Savegame_EventFlagGet(EventFlag_M7S01_RifleShells))
         {
@@ -2500,7 +2529,11 @@ void Map_WorldObjectsUpdate(void) // 0x800DDCD4
         }
     }
 
+#ifdef SH_PC_PORT
+    if ((PLAYER_IN_MAP_CHUNK(vx, 1, -1, 0, 0) && PLAYER_IN_MAP_CHUNK(vz, 1, -4, -1, -4)) || Pc_CommonPickupInRange(&g_CommonWorldObjectPoses[1].position))
+#else
     if (PLAYER_IN_MAP_CHUNK(vx, 1, -1, 0, 0) && PLAYER_IN_MAP_CHUNK(vz, 1, -4, -1, -4))
+#endif
     {
         if (!Savegame_EventFlagGet(EventFlag_M7S01_HandgunBullets0))
         {
@@ -2508,7 +2541,11 @@ void Map_WorldObjectsUpdate(void) // 0x800DDCD4
         }
     }
 
+#ifdef SH_PC_PORT
+    if ((PLAYER_IN_MAP_CHUNK(vx, 1, 3, -1, 3) && PLAYER_IN_MAP_CHUNK(vz, 1, -1, 0, 0)) || Pc_CommonPickupInRange(&g_CommonWorldObjectPoses[2].position))
+#else
     if (PLAYER_IN_MAP_CHUNK(vx, 1, 3, -1, 3) && PLAYER_IN_MAP_CHUNK(vz, 1, -1, 0, 0))
+#endif
     {
         if (!Savegame_EventFlagGet(EventFlag_M7S01_HealthDrink0))
         {
@@ -2516,7 +2553,11 @@ void Map_WorldObjectsUpdate(void) // 0x800DDCD4
         }
     }
 
+#ifdef SH_PC_PORT
+    if ((PLAYER_IN_MAP_CHUNK(vx, 1, -5, -1, -5) && PLAYER_IN_MAP_CHUNK(vz, 1, -1, 0, 0)) || Pc_CommonPickupInRange(&g_CommonWorldObjectPoses[3].position))
+#else
     if (PLAYER_IN_MAP_CHUNK(vx, 1, -5, -1, -5) && PLAYER_IN_MAP_CHUNK(vz, 1, -1, 0, 0))
+#endif
     {
         if (!Savegame_EventFlagGet(EventFlag_M7S01_HandgunBullets1))
         {
@@ -2524,7 +2565,11 @@ void Map_WorldObjectsUpdate(void) // 0x800DDCD4
         }
     }
 
+#ifdef SH_PC_PORT
+    if ((PLAYER_IN_MAP_CHUNK(vx, 1, -1, 0, 0) && PLAYER_IN_MAP_CHUNK(vz, 1, -2, -1, -2)) || Pc_CommonPickupInRange(&g_CommonWorldObjectPoses[4].position))
+#else
     if (PLAYER_IN_MAP_CHUNK(vx, 1, -1, 0, 0) && PLAYER_IN_MAP_CHUNK(vz, 1, -2, -1, -2))
+#endif
     {
         if (!Savegame_EventFlagGet(EventFlag_M7S01_ShotgunShells))
         {
@@ -2532,7 +2577,11 @@ void Map_WorldObjectsUpdate(void) // 0x800DDCD4
         }
     }
 
+#ifdef SH_PC_PORT
+    if ((PLAYER_IN_MAP_CHUNK(vx, 1, -1, 0, 0) && PLAYER_IN_MAP_CHUNK(vz, 1, -2, -1, -2)) || Pc_CommonPickupInRange(&g_CommonWorldObjectPoses[5].position))
+#else
     if (PLAYER_IN_MAP_CHUNK(vx, 1, -1, 0, 0) && PLAYER_IN_MAP_CHUNK(vz, 1, -2, -1, -2))
+#endif
     {
         if (!Savegame_EventFlagGet(EventFlag_M7S01_FirstAidKit))
         {
@@ -2540,7 +2589,11 @@ void Map_WorldObjectsUpdate(void) // 0x800DDCD4
         }
     }
 
+#ifdef SH_PC_PORT
+    if ((PLAYER_IN_MAP_CHUNK(vx, 1, 2, -1, 2) && PLAYER_IN_MAP_CHUNK(vz, 1, -2, -1, -2)) || Pc_CommonPickupInRange(&g_CommonWorldObjectPoses[6].position))
+#else
     if (PLAYER_IN_MAP_CHUNK(vx, 1, 2, -1, 2) && PLAYER_IN_MAP_CHUNK(vz, 1, -2, -1, -2))
+#endif
     {
         if (!Savegame_EventFlagGet(EventFlag_M7S01_HandgunBullets2))
         {
@@ -2548,7 +2601,11 @@ void Map_WorldObjectsUpdate(void) // 0x800DDCD4
         }
     }
 
+#ifdef SH_PC_PORT
+    if ((PLAYER_IN_MAP_CHUNK(vx, 1, 2, -1, 2) && PLAYER_IN_MAP_CHUNK(vz, 1, -2, -1, -2)) || Pc_CommonPickupInRange(&g_CommonWorldObjectPoses[7].position))
+#else
     if (PLAYER_IN_MAP_CHUNK(vx, 1, 2, -1, 2) && PLAYER_IN_MAP_CHUNK(vz, 1, -2, -1, -2))
+#endif
     {
         if (!Savegame_EventFlagGet(EventFlag_M7S01_HealthDrink1))
         {

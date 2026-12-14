@@ -11,6 +11,7 @@
 #include "bodyprog/sys/joy.h"
 #include "sh_log.h"
 #include "pc_config.h"
+#include "pc_bind_input.h"
 #include "control_style.h"
 #include <PsyX/PsyX_public.h> /* PsyX_LookupGameControllerMapping / RawControllerBindHeld */
 
@@ -160,15 +161,48 @@ static int SwapShoulder_MouseButton(const char* name)
     return 0;
 }
 
+/* An alternate camera's scheme has Sidestep on the keys beside Move Up/Down
+ * (A and D by default) and Turn somewhere else (the arrows), so outside
+ * gameplay Sidestep Left/Right stand in for Left and Right. They stop being
+ * the shoulder buttons they are bound to while they do: those flip pages and
+ * screens in the options menus, and one key would move the cursor and flip
+ * the page together. The classic scheme is left alone. */
+unsigned int Pc_ControlStyle_MenuHeld(unsigned int held)
+{
+    extern int                Pc_ConsoleIsOpen(void);
+    extern int                g_PcQuickOptionsActive;
+    const s_ControllerConfig* cfg = &g_GameWorkPtr->config.controllerConfig;
+
+    if (!g_DebugThirdPersonCam)
+        return held;
+    if (g_GameWork.gameState == GameState_InGame && g_SysWork.sysState == SysState_Gameplay &&
+        !Pc_ConsoleIsOpen() && !g_PcQuickOptionsActive)
+        return held;
+
+    if (held & cfg->stepLeft)
+        held = (held & ~(unsigned int)cfg->stepLeft) | ControllerFlag_DpadLeft;
+    if (held & cfg->stepRight)
+        held = (held & ~(unsigned int)cfg->stepRight) | ControllerFlag_DpadRight;
+    return held;
+}
+
+void Pc_ControlStyle_ReapplyBinds(void)
+{
+    extern void Pc_ApplyActiveControlScheme(void);
+
+    Pc_ApplyActiveControlScheme();
+}
+
 void Pc_ControlStyleUpdate(void)
 {
     static SDL_Scancode scCam[2] = { SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_UNKNOWN };
     static int          scPad[2] = { -1, -1 }; /* [scheme] SDL_GameControllerButton, -1 = unbound */
-    static int          resolved = 0;
+    static int          resolved = 0; /* g_PcBindsGen + 1 when resolved */
     static int          prevKey  = 0;
     static int          prevPad  = 0;
 
     extern int g_PcConsoleInputActive;
+    extern int Pc_ConsoleIsOpen(void);
     extern int g_PcQuickOptionsActive;
     extern int g_DebugCamEnabled;
 
@@ -179,7 +213,7 @@ void Pc_ControlStyleUpdate(void)
 
     /* Resolve BOTH schemes once; index by the live camera mode each frame so a
      * classic<->altcam switch takes effect immediately. */
-    if (!resolved)
+    if (resolved != g_PcBindsGen + 1)
     {
         const ControlScheme* sc[2];
         int i;
@@ -187,22 +221,22 @@ void Pc_ControlStyleUpdate(void)
         sc[1] = &g_PcConfig.altcam;
         for (i = 0; i < 2; i++)
         {
-            scCam[i] = SDL_GetScancodeFromName(sc[i]->keyChangeCam);
+            scCam[i] = (SDL_Scancode)BindInput_Code(sc[i]->keyChangeCam);
             scPad[i] = (sc[i]->padChangeCam[0])
                            ? (int)PsyX_LookupGameControllerMapping(sc[i]->padChangeCam, SDL_CONTROLLER_BUTTON_INVALID)
                            : SDL_CONTROLLER_BUTTON_INVALID;
         }
-        resolved = 1;
+        resolved = g_PcBindsGen + 1;
     }
 
     inGameplay = (g_GameWork.gameState == GameState_InGame &&
                   g_SysWork.sysState   == SysState_Gameplay &&
-                  !g_PcConsoleInputActive && !g_PcQuickOptionsActive);
+                  !Pc_ConsoleIsOpen() && !g_PcQuickOptionsActive);
 
     keys   = SDL_GetKeyboardState(NULL);
     {
         int sch = g_DebugThirdPersonCam ? 1 : 0; /* which scheme's Change-Camera bind is live */
-        curKey = (keys && scCam[sch] != SDL_SCANCODE_UNKNOWN) ? keys[scCam[sch]] : 0;
+        curKey = keys ? BindInput_CodeHeld((int)scCam[sch]) : 0;
         curPad = PsyX_RawControllerBindHeld(scPad[sch]); /* physical controller only */
     }
 
@@ -216,48 +250,38 @@ void Pc_ControlStyleUpdate(void)
     prevKey = curKey;
     prevPad = curPad;
 
-    /* Menus always use the classic control scheme. An alternate camera's binds
-     * (mouse-look, remapped confirm/cancel) would otherwise apply to menu /
-     * pause / inventory navigation. Swap to classic when leaving gameplay and
-     * restore the camera-matched scheme on return. No-op in classic mode.
-     * EXCEPTION: examining a world object (SysState_ReadMessage) freezes the
-     * world but isn't a menu — keep the alternate-camera scheme so the player's
-     * configured confirm/cancel binds still dismiss the description. */
-    {
-        static int s_forcedClassic = 0;
-        int examining = (g_SysWork.sysState == SysState_ReadMessage);
-        int wantForceClassic = (!inGameplay && !examining && g_DebugThirdPersonCam) ? 1 : 0;
-        if (wantForceClassic != s_forcedClassic)
-        {
-            extern void Pc_ApplyClassicControlScheme(void);
-            extern void Pc_ApplyActiveControlScheme(void);
-            if (wantForceClassic)
-                Pc_ApplyClassicControlScheme();
-            else
-                Pc_ApplyActiveControlScheme();
-            s_forcedClassic = wantForceClassic;
-        }
-    }
+    /* Menus, the map, subtitles and messages answer to the scheme of the camera
+     * in use, the one the bind panel shows. They used to drop to the classic
+     * scheme outside gameplay, so a player on an alternate camera had to bind
+     * both schemes alike (issue #166). Mouse-look is held to gameplay below,
+     * and the menus already discount mouse-bound buttons where the cursor
+     * takes the click. */
 
     /* Swap the OTS shoulder side (default middle mouse) — gameplay + OTS only. */
     {
         static SDL_Scancode scSwap   = SDL_SCANCODE_UNKNOWN;
         static int          mbSwap   = 0;
-        static int          swapRes  = 0;
+        static int          padSwap  = SDL_CONTROLLER_BUTTON_INVALID;
+        static int          swapRes  = 0; /* g_PcBindsGen + 1 when resolved */
         static int          prevSwap = 0;
         int                 curSwap  = 0;
 
-        if (!swapRes)
+        if (swapRes != g_PcBindsGen + 1)
         {
             mbSwap = SwapShoulder_MouseButton(g_PcConfig.keySwapShoulder);
-            if (mbSwap == 0) scSwap = SDL_GetScancodeFromName(g_PcConfig.keySwapShoulder);
-            swapRes = 1;
+            scSwap = (mbSwap == 0) ? SDL_GetScancodeFromName(g_PcConfig.keySwapShoulder) : SDL_SCANCODE_UNKNOWN;
+            padSwap = (g_PcConfig.padSwapShoulder[0])
+                          ? (int)PsyX_LookupGameControllerMapping(g_PcConfig.padSwapShoulder, SDL_CONTROLLER_BUTTON_INVALID)
+                          : SDL_CONTROLLER_BUTTON_INVALID;
+            swapRes = g_PcBindsGen + 1;
         }
 
         if (mbSwap != 0)
             curSwap = (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON(mbSwap)) != 0;
         else if (keys && scSwap != SDL_SCANCODE_UNKNOWN)
             curSwap = keys[scSwap];
+        if (PsyX_RawControllerBindHeld(padSwap))
+            curSwap = 1;
 
         /* Thirdperson borrows the shoulder-swap bind too when tps_ots_aim is on —
          * it uses the OTS framing while aiming, so the player needs to be able to
@@ -267,7 +291,7 @@ void Pc_ControlStyleUpdate(void)
              (g_ControlStyle == ControlStyle_Tps && g_PcConfig.tpsOtsAim)))
         {
             g_OtsSide = -g_OtsSide;
-            SH_DBG_ECHO("[CTRLSTYLE] OTS shoulder: %s", g_OtsSide > 0 ? "right" : "left");
+            SH_DBG("[CTRLSTYLE] OTS shoulder: %s", g_OtsSide > 0 ? "right" : "left");
         }
         prevSwap = curSwap;
     }
@@ -307,7 +331,9 @@ void Pc_ControlStyleUpdate(void)
      * not the 3D camera, regardless of the active camera mode). */
     {
         extern int Pc_MouseCursor_PuzzleActive(void);
-        wantCapture = ((g_DebugThirdPersonCam || g_DebugCamEnabled) && inGameplay && !Pc_MouseCursor_PuzzleActive());
+        extern int Pc_LocMarker_WantsCursor(void);
+        wantCapture = ((g_DebugThirdPersonCam || g_DebugCamEnabled) && inGameplay && !Pc_MouseCursor_PuzzleActive() &&
+                       !Pc_LocMarker_WantsCursor());
     }
     if ((SDL_GetRelativeMouseMode() == SDL_TRUE) != (wantCapture != 0))
     {

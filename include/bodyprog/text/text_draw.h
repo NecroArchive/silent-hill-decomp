@@ -97,6 +97,13 @@ void Gfx_Strings2dLayerIdxSet(s32 idx);
 
 void Gfx_StringsReset2dLayerIdx(void);
 
+#ifdef SH_PC_PORT
+/** Restricts glyphs to screen x [x0, x1), cutting the ones on the edges, until
+ * cleared with x1 <= x0. The native menus pan text too wide for its space
+ * through such a window. */
+void Gfx_PcStringSetClipX(s32 x0, s32 x1);
+#endif
+
 /** Sets the color of the next string drawn by `Gfx_StringDraw`. Uses `e_ColorId`. */
 void Gfx_StringSetColor(s16 colorId);
 
@@ -135,6 +142,12 @@ int Pc_MapMsgPagePending(void);
 
 /** Makes the pending continuation the current page. */
 void Pc_MapMsgPageAdvance(void);
+
+/** Size for the strings `Gfx_StringDraw` draws from now on, Q12, scaled
+ * about each string's start position. Measure them with the unscaled width
+ * times the scale. Set it back to Q12(1.0f) when done. */
+void Pc_StringScaleSet(s32 scale);
+s32  Pc_StringScaleGet(void);
 #endif
 
 void func_8004B658(void);

@@ -13,6 +13,7 @@
 #include "bodyprog/text/text_draw.h"
 #ifdef SH_PC_PORT
 #include "pc_msg_voice.h"
+#include "lang_ar.h"
 #endif
 #include "main/fsqueue.h"
 
@@ -213,13 +214,31 @@ s32 Gfx_MapMsg_Draw(s32 mapMsgIdx) // 0x800365B8
                  * so a missing line degrades to silence, not a hang. */
                 {
                     extern int g_PcMapMsgVoiceDropped;
+                    extern int Pc_XaSeek_PageGate(void);
                     static Uint32 s_voiceWaitStartMs = 0;
                     u8 xaState = Sd_AudioStreamingCheck();
 
-                    if (xaState == 4)
+                    /* On the console state 4 lasts from the voice request until
+                     * the drive is told to read, about a second of stop tasks
+                     * and seek, and the two tests in the
+                     * #else below keep the page undrawn and its timer stopped
+                     * for all of it. The port's tasks finish in the frame of the
+                     * request, so that stretch is never seen here and each
+                     * voiced page came up that much early. The seek model
+                     * replays it (xa_seek_model.c): 2 is the console's state 4,
+                     * 1 a line still on its way, which holds a page that has not
+                     * been released yet. */
+                    const int pcStart = Pc_XaSeek_PageGate();
+
+                    if (xaState == 4 || pcStart == 2)
                     {
                         D_800BCD74         = 0;
                         s_voiceWaitStartMs = 0;
+                        break;
+                    }
+
+                    if (D_800BCD74 != 0 && pcStart == 1)
+                    {
                         break;
                     }
 
@@ -287,7 +306,11 @@ s32 Gfx_MapMsg_Draw(s32 mapMsgIdx) // 0x800365B8
 
             Gfx_StringSetColor(StringColorId_White);
 #if VERSION_REGION_IS(NTSC)
+#ifdef SH_PC_PORT
+            Gfx_StringSetPosition(PC_AR_USA(280, 40), 160);
+#else
             Gfx_StringSetPosition(40, 160);
+#endif
 #endif
 
 #ifdef SH_PC_PORT
@@ -338,13 +361,7 @@ s32 Gfx_MapMsg_Draw(s32 mapMsgIdx) // 0x800365B8
              * fell seconds behind the wall-clock animation). Real-drain gating
              * restores the authored pacing while still preventing PC's instant
              * next-line SD_Call from cutting a live voice. */
-            /* Also hold through the post-voice inter-line gap
-             * (cutscene_line_gap_ms) so tightly-timed lines get the PSX CD-seek
-             * pause instead of the next voice firing back-to-back. It's a
-             * MINIMUM: mapMsgTimer==0 is still required, so a line whose authored
-             * ~J timer already exceeds the gap is unaffected (Flauros-safe). */
             extern int Xa_IsVoiceAudioDraining(void);
-            extern int Xa_VoiceGapHold(void);
             /* J2 single-audio-file cutscenes (VHS tape: map3_s03 msgs 27-39,
              * map7_s02 msgs 32-44): ONE ~35s XA clip spans ALL pages, which are
              * authored to advance on their ~J timers WHILE it plays (PSX has no
@@ -391,10 +408,54 @@ s32 Gfx_MapMsg_Draw(s32 mapMsgIdx) // 0x800365B8
                     }
                 }
             }
+            /* ...except a LONE ~J2 page that closes the message (map7_s03 msg
+             * 68-69: blank ~J0(1.4) lead-in, then ~J2(1.2) "What the!?" over a
+             * 3.1s clip). Its pages are shorter than the clip, and the close
+             * stops the voice, which cut the line off. The tapes keep the
+             * exemption: their clips run 3-8s past a dozen ~J2 pages, so
+             * holding their last page would stall the scene. */
+            if (pcSingleFileAudio && g_MapMsg_AudioLoadBlock == MapMsgAudioLoadBlock_J2 && g_MapMsg_CurrentIdx > 0)
+            {
+                const u8* p        = (const u8*)g_MapOverlayHdr.mapMessages[g_MapMsg_CurrentIdx];
+                const u8* prev     = (const u8*)g_MapOverlayHdr.mapMessages[g_MapMsg_CurrentIdx - 1];
+                int       hasEnd   = 0;
+                int       prevIsJ2 = 0;
+
+                for (; *p != '\0'; p++)
+                {
+                    if (p[0] == MAP_MSG_CODE_MARKER && p[1] == MAP_MSG_CODE_END)
+                    {
+                        hasEnd = 1;
+                        break;
+                    }
+                }
+                for (; *prev != '\0'; prev++)
+                {
+                    if (*prev == ' ' || *prev == '\t')
+                    {
+                        continue;
+                    }
+                    prevIsJ2 = (prev[0] == MAP_MSG_CODE_MARKER &&
+                                prev[1] == MAP_MSG_CODE_JUMP && prev[2] == '2');
+                    break;
+                }
+                if (hasEnd && !prevIsJ2)
+                {
+                    pcSingleFileAudio = 0;
+                }
+            }
+            /* A loose msg_<KEY>.wav added to an UNVOICED box holds too. The
+             * clause above cannot cover it: the game never set
+             * BgmStatusFlag_VoiceDialog for a line it does not voice, so these
+             * pages advanced the instant their authored ~J0 timer ran out and
+             * cut the recording off. Pc_MsgVoice_Holding() is true only for the
+             * page that started the clip, so a take spanning several pages
+             * still lets the later ones keep their authored pacing. */
             const int pcVoiceHold =
                 !pcSingleFileAudio &&
-                (g_SysWork.bgmStatusFlags & BgmStatusFlag_VoiceDialog) &&
-                (Xa_IsVoiceAudioDraining() || Xa_VoiceGapHold());
+                (((g_SysWork.bgmStatusFlags & BgmStatusFlag_VoiceDialog) &&
+                  Xa_IsVoiceAudioDraining()) ||
+                 Pc_MsgVoice_Holding());
 #endif
             temp_s1 = stateMachineIdx0;
             if (temp_s1 == NO_VALUE)
@@ -626,7 +687,11 @@ s32 Gfx_MapMsg_SelectionUpdate(u8 mapMsgIdx, s32* arg1) // 0x80036B5C
                     }
 
 #if VERSION_REGION_IS(NTSC)
+#ifdef SH_PC_PORT
+                    Gfx_StringSetPosition(PC_AR_USA(288, 32), (STRING_LINE_OFFSET * i) + 98);
+#else
                     Gfx_StringSetPosition(32, (STRING_LINE_OFFSET * i) + 98);
+#endif
                     Gfx_StringDraw(g_MapOverlayHdr.mapMessages[i], MAP_MESSAGE_DISPLAY_ALL_LENGTH);
 #else
                     Gfx_StringDraw_JP(g_MapOverlayHdr.mapMessages[i], i);
@@ -655,7 +720,11 @@ s32 Gfx_MapMsg_SelectionUpdate(u8 mapMsgIdx, s32* arg1) // 0x80036B5C
                     }
 
 #if VERSION_REGION_IS(NTSC)
+#ifdef SH_PC_PORT
+                    Gfx_StringSetPosition(PC_AR_USA(288, 32), (STRING_LINE_OFFSET * i) + 96);
+#else
                     Gfx_StringSetPosition(32, (STRING_LINE_OFFSET * i) + 96);
+#endif
                     Gfx_StringDraw(g_MapOverlayHdr.mapMessages[(mapMsgIdx + i) + 1], MAP_MESSAGE_DISPLAY_ALL_LENGTH);
 #else
                     Gfx_StringDraw_JP(g_MapOverlayHdr.mapMessages[(mapMsgIdx + i) + 1], i);

@@ -4844,6 +4844,31 @@ void func_800D88C8(s_800E06A0* arg0, u8 arg1) // 0x800D88C8
         sp30[1][1].field_8    = (sp30[1][0].field_8 + sp30[1][2].field_8) >> 1;
         sp30[1][1].field_A    = (sp30[1][0].field_A + sp30[1][2].field_A) >> 1;
 
+#ifdef SH_PC_PORT
+        if (g_PsxUsePgxp)
+        {
+            // The large TV is subdivided in screen space on PSX. With PGXP,
+            // project the grid in object space instead so it stays on the TV's
+            // plane, and preserve each projection for the packet copies below.
+            for (j = 0; j < 3; j++)
+            {
+                for (k = 0; k < 3; k++)
+                {
+                    SVECTOR v;
+
+                    v.vx = ((2 - j) * ((2 - k) * arg0->field_0[0].vx + k * arg0->field_0[1].vx) +
+                            j * ((2 - k) * arg0->field_0[2].vx + k * arg0->field_0[3].vx)) >> 2;
+                    v.vy = ((2 - j) * ((2 - k) * arg0->field_0[0].vy + k * arg0->field_0[1].vy) +
+                            j * ((2 - k) * arg0->field_0[2].vy + k * arg0->field_0[3].vy)) >> 2;
+                    v.vz = ((2 - j) * ((2 - k) * arg0->field_0[0].vz + k * arg0->field_0[1].vz) +
+                            j * ((2 - k) * arg0->field_0[2].vz + k * arg0->field_0[3].vz)) >> 2;
+                    v.pad = 0;
+                    sp30[j][k].field_0.vz = RotTransPers(&v, (s32*)&sp30[j][k].field_0, &spA0, &spA0) * 4;
+                }
+            }
+        }
+#endif
+
         for (j = 0; j < 2; j++)
         {
             for (k = 0; k < 2; k++)
@@ -4872,6 +4897,15 @@ void func_800D88C8(s_800E06A0* arg0, u8 arg1) // 0x800D88C8
 
                     poly2->tpage = spA8;
                     poly2->clut  = temp_fp->field_2;
+#ifdef SH_PC_PORT
+                    if (g_PsxUsePgxp)
+                    {
+                        Shadow_Copy(&poly2->x0, &sp30[j][k]);
+                        Shadow_Copy(&poly2->x1, &sp30[j][k + 1]);
+                        Shadow_Copy(&poly2->x2, &sp30[j + 1][k]);
+                        Shadow_Copy(&poly2->x3, &sp30[j + 1][k + 1]);
+                    }
+#endif
                     AddPrim(&g_OrderingTable0[g_ActiveBufferIdx].org[temp_a2], poly2);
                     GsOUT_PACKET_P = poly2 + 1;
                 }
@@ -5148,6 +5182,10 @@ void Map_WorldObjectsInit(void) // 0x800D991C
     WorldObject_ModelNameSet(&g_CommonWorldObjects[5], D_800A99E4[7]);
 }
 
+#ifdef SH_PC_PORT
+static q19_12 s_fenceTiltAcc;
+#endif
+
 void Map_WorldObjectsUpdate(void) // 0x800D9BB0
 {
     q19_12 var_a0; // Angle?
@@ -5169,6 +5207,9 @@ void Map_WorldObjectsUpdate(void) // 0x800D9BB0
 
                 g_SysWork.playerWork.player.fallSpeed += Q12(1.0f);
                 D_800E05AE += Q12(1.0f);
+#ifdef SH_PC_PORT
+                s_fenceTiltAcc = 0;
+#endif
             }
 
             Collision_FlagBitsClear(CollisionFlag_1);
@@ -5176,10 +5217,31 @@ void Map_WorldObjectsUpdate(void) // 0x800D9BB0
 
             if (D_800E05AC) {} // @hack
 
+#ifdef SH_PC_PORT
+            /* The hinge swing is a per-call accumulation (`var` has no dt
+             * term and grows as the per-frame gravity shrinks) damped to zero
+             * over the first 0.5 s, so the angle it settles at is "how many
+             * calls fit in half a second": about 39 degrees at the PSX's 30
+             * calls, 86 degrees at 240 fps. The grating then flips flat
+             * before Harry's dt-correct fall is visible. Step it at the PSX
+             * cadence; the Y motion below is already dt-scaled and untouched. */
+            s_fenceTiltAcc += g_DeltaTime;
+            while (s_fenceTiltAcc >= TIMESTEP_30_FPS)
+            {
+                q19_12 gravity30 = Q12_MULT(TIMESTEP_30_FPS, Q12(9.8f));
+
+                s_fenceTiltAcc -= TIMESTEP_30_FPS;
+                var = ratan2(Q12_ANGLE(360.0f), FP_FROM(gravity30 * Math_Cos(g_WorldObject_Fence.rotation.vx), Q12_SHIFT));
+                var_a0 = MAX(Q12(0.0f), Q12(1.0f) - (D_800E05A8 * 2));
+                D_800E05AC = Q12_MULT_PRECISE(var_a0, D_800E05AC + var);
+                g_WorldObject_Fence.rotation.vx += Q12_MULT_PRECISE(TIMESTEP_30_FPS, D_800E05AC);
+            }
+#else
             var = ratan2(Q12_ANGLE(360.0f), FP_FROM(g_GravitySpeed * Math_Cos(g_WorldObject_Fence.rotation.vx), Q12_SHIFT));
             var_a0 = MAX(Q12(0.0f), Q12(1.0f) - (D_800E05A8 * 2));
             D_800E05AC = Q12_MULT_PRECISE(var_a0, D_800E05AC + var);
             g_WorldObject_Fence.rotation.vx += Q12_MULT_PRECISE(g_DeltaTime, D_800E05AC);
+#endif
 
             D_800E05AE = MIN(Q12(15.0f), (D_800E05AE + g_GravitySpeed) + (g_GravitySpeed >> 4));
 
@@ -5235,7 +5297,11 @@ void Map_WorldObjectsUpdate(void) // 0x800D9BB0
         }
     }
 
+#ifdef SH_PC_PORT
+    if ((PLAYER_IN_MAP_CHUNK(vx, 1, 6, -1, 6) && PLAYER_IN_MAP_CHUNK(vz, 1, -1, 0, 0)) || Pc_CommonPickupInRange(&g_CommonWorldObjectPoses[1].position))
+#else
     if (PLAYER_IN_MAP_CHUNK(vx, 1, 6, -1, 6) && PLAYER_IN_MAP_CHUNK(vz, 1, -1, 0, 0))
+#endif
     {
         if (!Savegame_EventFlagGet(EventFlag_M4S03_RifleShells0))
         {
@@ -5243,7 +5309,11 @@ void Map_WorldObjectsUpdate(void) // 0x800D9BB0
         }
     }
 
+#ifdef SH_PC_PORT
+    if ((PLAYER_IN_MAP_CHUNK(vx, 1, 6, -1, 6) && PLAYER_IN_MAP_CHUNK(vz, 1, -1, 0, 0)) || Pc_CommonPickupInRange(&g_CommonWorldObjectPoses[2].position))
+#else
     if (PLAYER_IN_MAP_CHUNK(vx, 1, 6, -1, 6) && PLAYER_IN_MAP_CHUNK(vz, 1, -1, 0, 0))
+#endif
     {
         if (!Savegame_EventFlagGet(EventFlag_M4S03_RifleShells1))
         {

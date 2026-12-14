@@ -79,9 +79,9 @@ public partial class Form1 : Form
     {
         switch (region)
         {
-            case "USA": return "NTSC-U (USA)";
-            case "PAL": return "PAL (Europe)";
-            case "JAP": return "NTSC-J (Japan)";
+            case "USA": return Loc.T("NTSC-U (USA)");
+            case "PAL": return Loc.T("PAL (Europe)");
+            case "JAP": return Loc.T("NTSC-J (Japan)");
             default:    return region;
         }
     }
@@ -90,18 +90,123 @@ public partial class Form1 : Form
     {
         InitializeComponent();
         this.Icon = SilentHillPC_Launcher.Properties.Resources.launchericon;
+        comboPillarbox.SelectedIndexChanged += (s, e) => RefreshDitherChoices();
+        comboDithering.SelectedIndexChanged += (s, e) =>
+        {
+            var c = comboDithering.SelectedItem as DitherChoice;
+            if (!_ditherRefreshing && c != null)
+                _ditherWanted = c.Value;
+        };
         PopulateDisplayOptions();
         LoadConfig();
         SetupTooltips();
         SetupLanguageButton();
+        SimpleInit();
+        trackFog.ValueChanged += (s, e) => UpdateFogValueLabel();
+        // On release, not while dragging, and never from LoadConfig setting
+        // the slider.
+        trackFog.MouseUp += (s, e) => AskPgxpForDistantWorld();
+        trackFog.KeyUp   += (s, e) => AskPgxpForDistantWorld();
         this.Shown += (s, e) =>
         {
             CleanupOldFiles();
             UpdateChecker.CleanupStaleTemp();
             CheckDiscImage();
             FfmpegCheck.WarnIfNeeded(this, AppDomain.CurrentDomain.BaseDirectory);
+            SimpleOfferOnce();
+            OfferBuiltInFontOnce();
+            OfferRealtimeUpdatesOnce();
             SilentAutoCheckForUpdates();
         };
+    }
+
+    // The game draws an HD font of its own now, and an installed HD font mod
+    // still wins over it. Players who have one are asked once whether to switch
+    // it off; the game asks the same thing (hd_font_mod_asked) when it is started
+    // without the launcher.
+    private void OfferBuiltInFontOnce()
+    {
+        try
+        {
+            if (config.Get("hd_font_mod_asked", "0").Trim() == "1") return;
+            // Settings the built-in font stays off under: the mod is the only
+            // HD font there, so the question waits.
+            if (config.Get("native_resolution", "0").Trim() == "1") return;
+            if (_simpleMode && SimpleDetectPreset() == 0) return;
+
+            var mgr = new ModManager(AppDomain.CurrentDomain.BaseDirectory, config);
+            mgr.Scan();
+            var fonts = mgr.Mods.Where(m => m.Enabled &&
+                (string.Equals(m.EssentialId, "hd-font-eu", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(m.EssentialId, "hd-font-us", StringComparison.OrdinalIgnoreCase))).ToList();
+            if (fonts.Count == 0) return;
+
+            config.Set("hd_font_mod_asked", "1");
+            config.Save();
+            if (MessageBox.Show(this,
+                    Loc.T("The game has been updated to include a built in HD font, so the mod version is no longer needed. " +
+                          "Would you like to disable the mod version and switch to the built in one now? " +
+                          "You can switch to it at any time by simply uninstalling your HD font mod."),
+                    Loc.T("HD Font"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+
+            foreach (var m in fonts)
+            {
+                if (m.Type == ModType.Texturemods) mgr.DisableTexture(m);
+                m.Enabled = false;
+            }
+            mgr.SaveState();
+            config.Set("hd_font", "1");
+            config.Save();
+            // Apply takes the mod's files back out of gamedata/load. It also
+            // redeploys every other mod, so it is left to the Mod Manager when
+            // that would replace a file of the player's own.
+            if (mgr.PreviewOverwrites().Count > 0)
+            {
+                MessageBox.Show(this,
+                    Loc.T("The HD font mod is switched off. Open the Mod Manager and press Apply to finish."),
+                    Loc.T("HD Font"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            bool loose = config.Get("allow_loose_files", "0") == "1";
+            ProgressDialog.RunCancellable(this, Loc.T("Applying mods…"),
+                (r, cancelled) => { mgr.Apply(loose, r, cancelled); });
+        }
+        catch { /* best effort: never block startup over this */ }
+    }
+
+    // One-time offer of realtime updates. The flag is set before asking and never
+    // cleared, so the question is asked once ever, not once per update.
+    private void OfferRealtimeUpdatesOnce()
+    {
+        try
+        {
+            // The simple view follows the realtime builds by itself.
+            if (_simpleMode) return;
+            if (config.Get("launcher_realtime_offered", "0").Trim() == "1") return;
+            var settings = LauncherSettings.Load(config);
+            if (!settings.IsDefaultRepo) return;
+
+            config.EnsureLauncherSection();
+            config.Set("launcher_realtime_offered", "1");
+            config.Save();
+            if (settings.Realtime) return;
+
+            var answer = MessageBox.Show(this,
+                Loc.T("Would you like to enable realtime updates?\n\n" +
+                      "With this enabled, you will be able to update any time changes are pushed to the repo. This means you will be able to update to the latest untested versions as I am still working on them. If they break the game, you can rollback by going to build settings and choosing an older build.\n\n" +
+                      "It is recommended that you back up your saves before turning this on. This message will not be shown again, but if you change your mind, the setting can be changed from the Build Settings window."),
+                Loc.T("Realtime updates"), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (answer != DialogResult.Yes) return;
+
+            settings.Realtime = true;
+            settings.Build    = "latest";
+            settings.Save(config);
+            // Same as ticking the box in Build Settings: the new stream's first
+            // check offers its newest build outright.
+            settings.ClearSeen(config);
+        }
+        catch { /* best effort: never block startup over this */ }
     }
 
 
@@ -125,16 +230,12 @@ public partial class Form1 : Form
 
         btnLang = new Button
         {
-            /* The right column is full from y 469 down: comboMap 469..490,
-             * progUpdate 503..526, lblUpdateStatus 533..548 -- so 416,472 landed
-             * ON TOP of the Level dropdown and the randomizer checkbox once the
-             * new options moved in. Back on the right edge, one row lower: the
-             * only things it shares that band with are progUpdate and
-             * chkRandomizer, both Visible=false in normal use (the progress bar
-             * appears during a download). Created in code rather than the designer (the flag
-             * is custom-painted), so it cannot be nudged from the design surface;
-             * re-check this against Form1.Designer.cs after any layout change. */
-            Location = new System.Drawing.Point(416, 504),
+            /* Bottom-right corner, on the Help/Reset/Report Bug row;
+             * lblUpdateStatus was narrowed to end before it. Created in code
+             * rather than the designer (the flag is custom-painted), so it
+             * cannot be nudged from the design surface; re-check this against
+             * Form1.Designer.cs after any layout change. */
+            Location = new System.Drawing.Point(420, 616),
             Size = new System.Drawing.Size(30, 22),
             Text = "",
             FlatStyle = FlatStyle.Standard,
@@ -182,6 +283,178 @@ public partial class Form1 : Form
     /// translation — resolution, refresh rate, FPS cap, disc image and level are
     /// left alone because their selected text is what gets written to config.cfg.
     /// </summary>
+    /// Codes parallel to comboGameLang's items. Never read the item text: it is
+    /// translated, the codes are not.
+    private readonly List<string> _gameLangCodes = new List<string>();
+
+    /// The Arabic discs ARE their language: the game ignores the setting on
+    /// them, so the row shows what will be played and the saved choice is kept
+    /// for the next disc. Null while the row is the user's.
+    private DiscText.ArabicPatch _gameLangLockedBy;
+    private int _gameLangIdxBeforeLock;
+
+    /* The "Native (PSX)" resolution entry: config native_resolution = 1, with
+     * width/height kept as the WINDOW size the game scales its own modes into. */
+    private string _nativeResText;
+
+    /* One Dithering entry: its text and the dither_resolution it stands for. */
+    private sealed class DitherChoice
+    {
+        public readonly string Text;
+        public readonly int Value;
+        public DitherChoice(string text, int value) { Text = text; Value = value; }
+        public override string ToString() { return Text; }
+    }
+    private const int DitherOff = -2;
+    private static readonly int[] DitherLines = { 240, 480, 720, 1080, 1440, 2160, 2880, 4320 };
+    /* The choice made (DitherOff or a dither_resolution), kept apart from the
+     * list: the list is rebuilt whenever the resolution or the 3D aspect
+     * changes, and under Native (PSX) it shrinks to Off and Native. */
+    private int _ditherWanted = 480;
+    private bool _ditherRefreshing;
+
+    /* The 3D view's size in rendered pixels for the settings on screen, the
+     * way the game works it out: the chosen resolution (borderless renders at
+     * it too), times render_scale, and 4:3 inside that when the 3D view is
+     * pillarboxed. 0x0 under Native (PSX), where the game renders at the PSX's
+     * own size. */
+    private void DitherViewport(out int vw, out int vh)
+    {
+        vw = vh = 0;
+        string sel = comboResolution.SelectedItem != null ? comboResolution.SelectedItem.ToString() : null;
+        if (sel == null || sel == _nativeResText)
+            return;
+        var p = sel.Split('x');
+        int w, h;
+        if (p.Length != 2 || !int.TryParse(p[0], out w) || !int.TryParse(p[1], out h) || w <= 0 || h <= 0)
+            return;
+        double s;
+        if (!double.TryParse(config.Get("render_scale", "1"), System.Globalization.NumberStyles.Float,
+                             System.Globalization.CultureInfo.InvariantCulture, out s) || s <= 0 || s > 1)
+            s = 1;
+        if (s < 0.999)
+        {
+            int sw = (int)(w * s + 0.5) & ~1, sh = (int)(h * s + 0.5) & ~1;
+            w = sw < 256 ? Math.Min(w, 256) : sw;
+            h = sh < 192 ? Math.Min(h, 192) : sh;
+        }
+        if (comboPillarbox.SelectedIndex == 0 && w * 3 > h * 4)
+            w = (int)(h * 4.0 / 3.0 + 0.5);
+        vw = w;
+        vh = h;
+    }
+
+    /* The list the game's Dithering row shows for these settings: Off, Native
+     * (PSX), the standard heights below the 3D view's own, then the view's own
+     * size, each named for the view's aspect (854x480 at 16:9). */
+    private void RefreshDitherChoices()
+    {
+        int vw, vh;
+        DitherViewport(out vw, out vh);
+
+        _ditherRefreshing = true;
+        comboDithering.BeginUpdate();
+        comboDithering.Items.Clear();
+        comboDithering.Items.Add(new DitherChoice(Loc.T("Off"), DitherOff));
+        comboDithering.Items.Add(new DitherChoice(Loc.T("Native (PSX)"), 0));
+        if (vh > 0)
+        {
+            foreach (int lines in DitherLines)
+                if (lines < vh)
+                    comboDithering.Items.Add(new DitherChoice(
+                        $"{2 * (int)Math.Round(lines * (double)vw / vh / 2.0)}x{lines}", lines));
+            comboDithering.Items.Add(new DitherChoice($"{vw}x{vh}", -1));
+        }
+
+        /* A height at or past the view's is drawn as the view itself, and one
+         * typed between two offered heights shows as the one below it. */
+        int pick = -1, below = -1, belowLines = 0;
+        for (int i = 0; i < comboDithering.Items.Count; i++)
+        {
+            int v = ((DitherChoice)comboDithering.Items[i]).Value;
+            if (v == _ditherWanted)
+                pick = i;
+            if (v > 0 && v <= _ditherWanted && v > belowLines) { below = i; belowLines = v; }
+        }
+        if (pick < 0 && _ditherWanted > 0)
+            pick = (vh > 0 && _ditherWanted >= vh) ? comboDithering.Items.Count - 1 : below;
+        if (pick < 0)
+            pick = 1;
+        comboDithering.SelectedIndex = pick;
+        comboDithering.EndUpdate();
+        _ditherRefreshing = false;
+    }
+
+    /// Build the Game Language row: Automatic, the languages every disc family
+    /// carries, then whatever packs are installed in gamedata/lang.
+    ///
+    /// The launcher does not know which disc will be mounted, so it offers all
+    /// of them and lets the game decide -- it already falls back to Automatic
+    /// for anything this disc cannot render, and says so in its log.
+    /// The dropdown's current code -- the user's intent, saved or not.
+    private string CurrentGameLanguageCode()
+    {
+        if (_gameLangLockedBy != null)
+            return config.Get("language", "auto");
+        int i = comboGameLang.SelectedIndex;
+        return (i >= 0 && i < _gameLangCodes.Count) ? _gameLangCodes[i] : config.Get("language", "auto");
+    }
+
+    private void BuildGameLangList()
+    {
+        comboGameLang.Items.Clear();
+        _gameLangCodes.Clear();
+        _gameLangLockedBy     = null;
+        comboGameLang.Enabled = true;
+
+        void Add(string name, string code)
+        {
+            if (_gameLangCodes.Any(c => string.Equals(c, code, StringComparison.OrdinalIgnoreCase)))
+                return;
+            comboGameLang.Items.Add(name);
+            _gameLangCodes.Add(code);
+        }
+
+        // "en" is NOT PAL English: it is the disc's own, so on a USA disc it is
+        // US English and on every disc it is what Automatic already gives. The
+        // PAL script travels as the en_pal pack, and that is its code anywhere.
+        Add("Automatic",   "auto");
+        Add("US English",  "en_us");
+        Add("PAL English", "en_pal");
+        Add("German",      "de");
+        Add("French",      "fr");
+        Add("Spanish",     "es");
+        Add("Italian",     "it");
+
+        try
+        {
+            string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "gamedata", "lang");
+
+            if (Directory.Exists(dir))
+            {
+                foreach (string f in Directory.GetFiles(dir, "*.lang").OrderBy(x => x))
+                {
+                    string code = null, name = null;
+
+                    // Only the headers, which the format puts first.
+                    foreach (string line in File.ReadLines(f, Encoding.UTF8).Take(16))
+                    {
+                        if (line.StartsWith("!code=")) code = line.Substring(6).Trim();
+                        else if (line.StartsWith("!name=")) name = line.Substring(6).Trim();
+                        if (code != null && name != null) break;
+                    }
+
+                    if (!string.IsNullOrEmpty(code))
+                        Add(string.IsNullOrEmpty(name) ? code : name, code);
+                }
+            }
+        }
+        catch
+        {
+            // An unreadable pack folder costs the extra rows, nothing else.
+        }
+    }
+
     private void LocalizeValueLists()
     {
         // "はい"/"いいえ" and "Nein" are wider than "Yes"/"No", and each of these
@@ -190,15 +463,29 @@ public partial class Form1 : Form
                                   pgxpYes, pgxpNo, loggingYes, loggingNo, consoleYes, consoleNo })
             r.AutoSize = true;
 
+        Loc.LocalizeItems(comboGameLang);
         Loc.LocalizeItems(comboFullscreen);
         Loc.LocalizeItems(comboSkipIntros);
         Loc.LocalizeItems(comboPillarbox);
         Loc.LocalizeItems(comboFiltering);
+        RefreshDitherChoices();
+        Loc.LocalizeItems(comboScaling);
         Loc.LocalizeItems(comboAA);
         Loc.LocalizeItems(comboPost);
         Loc.LocalizeItems(comboTone);
         Loc.LocalizeItems(comboFlash);
+        Loc.LocalizeItems(comboLineGap);
         Loc.LocalizeItems(comboAudioOut);
+        Loc.LocalizeItems(comboRender);
+        Loc.LocalizeItems(comboMinimap);
+        Loc.LocalizeItems(comboDisc);
+        // Only the description after the id is words; the id itself is what
+        // SaveConfig splits off and writes.
+        Loc.LocalizeItems(comboMap, item =>
+        {
+            int sep = item.IndexOf("  -  ", StringComparison.Ordinal);
+            return sep < 0 ? Loc.T(item) : item.Substring(0, sep + 5) + Loc.T(item.Substring(sep + 5));
+        });
     }
 
     private readonly Dictionary<Label, int> _labelHome = new Dictionary<Label, int>();
@@ -242,6 +529,8 @@ public partial class Form1 : Form
         Loc.Apply(this);
         SetupTooltips();
         foreach (var kv in _dynText) kv.Key.Text = kv.Value();
+        UpdateDiscUi();
+        if (!btnUpdate.Enabled) btnPlay.Enabled = false; // an update is running
         FitLabels(this);
         if (btnLang != null)
         {
@@ -319,9 +608,9 @@ public partial class Form1 : Form
             _regionUiUpdating = false;
             SetText(lblDisc, "No disc image found in gamedata\\");
             MessageBox.Show(this,
-                "No Silent Hill disc image found.\n\n" +
-                "Please put a Silent Hill .bin (USA or PAL/European release)\n" +
-                "in the gamedata folder!",
+                Loc.T("No Silent Hill disc image found.\n\n" +
+                      "Please put a Silent Hill .bin (USA or PAL/European release)\n" +
+                      "in the gamedata folder!"),
                 "Silent Hill PC",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
@@ -420,6 +709,12 @@ public partial class Form1 : Form
     /// shows what the game's own rules would pick. Unsupported serials
     /// (NTSC-J first prints etc.) disable Play with a highlight.
     /// </summary>
+    private const string DiscTip =
+        "Disc image to boot. Discs are detected by serial, so filenames don't matter.\n" +
+        "Auto picks USA, then PAL, then NTSC-J. PAL carries EN/DE/FR/ES/IT text.\n" +
+        "[modified] marks fan translations and patched discs; also pick the matching\n" +
+        "Language in the title screen options (or set language = es in config.cfg).";
+
     private void UpdateDiscUi()
     {
         var disc = SelectedDisc();
@@ -432,22 +727,35 @@ public partial class Form1 : Form
         // Compact strings — the status label is a single 13px line.
         string text = $"{disc.Serial} {disc.Region}";
 
+        var arabic = disc.Supported ? DiscText.GetArabicPatch(disc.Path) : null;
+        LockGameLanguage(arabic);
+        if (arabic == null)
+            _tip?.SetToolTip(lblDisc, Loc.T(DiscTip));
+
         if (!disc.Supported)
         {
             lblDisc.ForeColor = Color.Firebrick;
-            lblDisc.Text      = text + " — " + (string.IsNullOrEmpty(disc.UnsupportedReason)
+            lblDisc.Text      = text + " — " + Loc.T(string.IsNullOrEmpty(disc.UnsupportedReason)
                                                 ? "not supported yet"
                                                 : disc.UnsupportedReason);
             btnPlay.Enabled   = false;
             return;
         }
 
-        if (disc.Modified)
+        if (arabic != null)
+        {
+            string line = $"{disc.Serial} — " + Loc.T("Arabic") + $" · {arabic.Region} · {arabic.Group}";
+            lblDisc.ForeColor = Color.SeaGreen;
+            lblDisc.Text      = line;
+            _tip?.SetToolTip(lblDisc, Loc.T("Arabic fan translation") + $" ({arabic.Region})\n" +
+                                      Loc.T("Translated by") + $" {arabic.Group}");
+        }
+        else if (disc.Modified)
         {
             // Fan translation / patched image: the game reads its text and
             // voices straight off the disc.
             lblDisc.ForeColor = Color.RoyalBlue;
-            lblDisc.Text      = text + " — fan patch";
+            lblDisc.Text      = text + " — " + Loc.T("fan patch");
         }
         else
         {
@@ -455,6 +763,40 @@ public partial class Form1 : Form
             lblDisc.Text      = $"{disc.Serial} — {RegionDisplayName(disc.Region)}";
         }
         btnPlay.Enabled = true;
+    }
+
+    /// Grey the Game Language row to "Arabic" while an Arabic disc is selected,
+    /// and give the user's own choice back when another disc is.
+    private void LockGameLanguage(DiscText.ArabicPatch arabic)
+    {
+        if (arabic == null)
+        {
+            if (_gameLangLockedBy == null)
+                return;
+            int last = comboGameLang.Items.Count - 1;
+            comboGameLang.Items.RemoveAt(last);
+            _gameLangCodes.RemoveAt(last);
+            comboGameLang.SelectedIndex = _gameLangIdxBeforeLock;
+            comboGameLang.Enabled       = true;
+            _gameLangLockedBy           = null;
+            return;
+        }
+
+        if (_gameLangLockedBy != null)
+        {
+            if (_gameLangLockedBy == arabic)
+                return;
+            comboGameLang.Items[comboGameLang.Items.Count - 1] = Loc.T("Arabic") + $" ({arabic.Region})";
+            _gameLangLockedBy = arabic;
+            return;
+        }
+
+        _gameLangIdxBeforeLock = comboGameLang.SelectedIndex < 0 ? 0 : comboGameLang.SelectedIndex;
+        comboGameLang.Items.Add(Loc.T("Arabic") + $" ({arabic.Region})");
+        _gameLangCodes.Add(null);
+        comboGameLang.SelectedIndex = comboGameLang.Items.Count - 1;
+        comboGameLang.Enabled       = false;
+        _gameLangLockedBy           = arabic;
     }
 
     private void comboDisc_SelectedIndexChanged(object sender, EventArgs e)
@@ -478,11 +820,20 @@ public partial class Form1 : Form
     // running an old build isn't flagged). Build switching is the Download Build
     // button's job.
     private static LauncherSettings ForceLatest(LauncherSettings s)
-        => new LauncherSettings { RepoUrl = s.RepoUrl, Branch = s.Branch, Build = "latest", OldBuildWarned = s.OldBuildWarned };
+        // A custom (opt-in) build tracks ITS OWN named build: forcing plain "latest"
+        // would measure it against a different mod's newest release, or the beta one.
+        => new LauncherSettings
+        {
+            RepoUrl        = s.RepoUrl,
+            Branch         = s.Branch,
+            Build          = UpdateChecker.CustomFamilyLatestToken(s.Build) ?? "latest",
+            Realtime       = s.Realtime,
+            OldBuildWarned = s.OldBuildWarned
+        };
 
     private async void SilentAutoCheckForUpdates()
     {
-        var settings = LauncherSettings.Load(config);
+        var settings = UpdateSettings();
         string installDir = AppDomain.CurrentDomain.BaseDirectory;
         SetText(btnUpdate, "Check for Updates");
         SetText(downloadBuild, "Download Build");
@@ -506,6 +857,15 @@ public partial class Form1 : Form
             {
                 lblUpdateStatus.ForeColor = Color.LightGray;
                 SetText(lblUpdateStatus, "Up to date ({0}).", plan.RemoteVersion);
+                // On realtime builds the launcher comes from official releases
+                // only: say so when one has a newer launcher.
+                var launcherPlan = await UpdateChecker.CheckOfficialLauncherAsync(settings);
+                if (launcherPlan != null)
+                {
+                    SetText(btnUpdate, "Update available!");
+                    lblUpdateStatus.ForeColor = Color.LightGreen;
+                    SetText(lblUpdateStatus, "Launcher update available: {0}", launcherPlan.LauncherVersion);
+                }
             }
 
             // "Download Build" vs "Redownload Build": is the SELECTED build already
@@ -529,15 +889,21 @@ public partial class Form1 : Form
     /// long enough to explain non-obvious behavior, short enough to read at
     /// a glance.
     /// </summary>
+    private ToolTip _tip;
+
     private void SetupTooltips()
     {
-        var tip = new ToolTip
-        {
-            AutoPopDelay = 12000,  // keep visible up to 12s while hovered
-            InitialDelay = 400,
-            ReshowDelay  = 200,
-            ShowAlways   = true,
-        };
+        // Reused across language switches: a second ToolTip would leave the
+        // first one's (old-language) text popping up alongside the new one.
+        if (_tip == null)
+            _tip = new ToolTip
+            {
+                AutoPopDelay = 12000,  // keep visible up to 12s while hovered
+                InitialDelay = 400,
+                ReshowDelay  = 200,
+                ShowAlways   = true,
+            };
+        var tip = _tip;
 
         /* Tooltips are localized here rather than at each call site: the English
          * text IS the dictionary key, so every Set() below stays readable and a
@@ -556,244 +922,229 @@ public partial class Form1 : Form
         }
 
         const string fullscreenTip =
-            "Fullscreen = exclusive fullscreen at the chosen resolution.\n" +
-            "Windowed = a normal window at the chosen resolution.\n" +
-            "Borderless = covers the screen at desktop resolution\n" +
-            "(no mode switch, fast alt-tab; refresh-rate setting not used).";
+            "Fullscreen: exclusive fullscreen at the chosen resolution.\n" +
+            "Windowed: a normal window at the chosen resolution.\n" +
+            "Borderless: fills the screen at desktop resolution (fast alt-tab).";
         Set(fullscreenLabel,   fullscreenTip);
         Set(comboFullscreen,   fullscreenTip);
 
         const string vsyncTip =
-            "Synchronize frame presentation to your monitor's refresh rate.\n" +
-            "Yes = no tearing, may add a frame of input latency.\n" +
-            "No = lowest latency, possible tearing.";
+            "Sync frames to your monitor's refresh rate.\n" +
+            "Yes: no tearing, may add a frame of input lag.\n" +
+            "No: lowest input lag, possible tearing.";
         Set(vsyncLabel,     vsyncTip);
         Set(radioVsyncYes,  vsyncTip);
         Set(radioVsyncNo,   vsyncTip);
 
         const string fpsTip =
-            "Maximum frames per second. 0 = unlimited.\n" +
-            "Game logic ticks at 30 Hz internally; higher caps just refresh\n" +
-            "the screen more often (smoother input + camera sampling).";
+            "Frame rate cap (0 = unlimited). Game logic always runs at 30 Hz;\n" +
+            "a higher cap makes the camera and input smoother.";
         Set(fpsLabel,  fpsTip);
         Set(comboFps,  fpsTip);
 
         const string filteringTip =
-            "Off = crisp PSX pixels, no smoothing.\n" +
-            "Dithering = recreates the PSX 24->15-bit dither pattern.\n" +
-            "Bilinear = smooths texture magnification.\n" +
-            "Trilinear = bilinear plus mip blending; only affects\n" +
-            "  replacement textures that carry mip levels.\n" +
-            "Anisotropic = sharpens surfaces seen at grazing angles\n" +
-            "  (distant floors, walls). Higher = sharper, slightly more GPU.\n" +
-            "Dithering and the filters are mutually exclusive.";
+            "Off: crisp PSX pixels.\n" +
+            "Bilinear: smooths textures.\n" +
+            "Trilinear: bilinear plus mip blending (only replacement textures with mips).\n" +
+            "Anisotropic: sharper surfaces at steep angles; higher costs more GPU.";
         Set(filteringLabel, filteringTip);
         Set(comboFiltering, filteringTip);
 
+        const string ditheringTip =
+            "The PSX 4x4 ordered dither plus a 5-bit quantize: the original look.\n" +
+            "It also hides texture-page seams as noise instead of hard edges.\n" +
+            "Native (PSX): one dither cell per PSX pixel, as the console drew it.\n" +
+            "A resolution: square cells that fine (480 lines, 720, ...); the last\n" +
+            "entry is one cell per rendered pixel, the finest.\n" +
+            "Separate from Filtering, so the two can be combined.";
+        Set(ditheringLabel, ditheringTip);
+        Set(comboDithering, ditheringTip);
+
+        const string scalingTip =
+            "How a render resolution SMALLER than the window is scaled up to fill it.\n" +
+            "Integer: whole-number scale, centred, with a border. Nothing shimmers.\n" +
+            "Nearest Neighbor: fills the screen, no blending, edges can crawl.\n" +
+            "Bilinear: fills the screen, smoothly blended. Default.\n" +
+            "Sharp Bilinear: whole-number scale first, then blend the remainder.\n" +
+            "No effect when the resolution already matches the window.";
+        Set(scalingLabel, scalingTip);
+        Set(comboScaling, scalingTip);
+
         const string menuFilterTip =
-            "Also apply bilinear filtering to menus and 2D screens (title, main menu,\n" +
-            "save/load, options). Off by default, and independent of the in-game Filtering\n" +
-            "setting above. Note: this smooths menu text as well as the artwork.";
+            "Also smooth menus and 2D screens with bilinear filtering.\n" +
+            "Separate from Filtering; softens menu text too.";
         Set(lblMenu, menuFilterTip);
         Set(checkBox1, menuFilterTip);
 
         const string pgxpTip =
-            "On: sub-pixel-precision vertices and perspective-correct textures\n" +
-            "(reduced PSX vertex jitter and texture warping).\n" +
-            "Off: authentic PSX look (affine textures, vertex snapping).\n" +
-            "Press F1 in-game to toggle on the fly.";
+            "On: precise vertices and perspective-correct textures (less wobble and warping).\n" +
+            "Off: authentic PSX look. Toggle in-game with F1.";
         Set(pgxpLabel,  pgxpTip);
         Set(pgxpYes,    pgxpTip);
         Set(pgxpNo,     pgxpTip);
 
         const string skipIntrosTip =
-            "How much of the boot sequence to skip.\n" +
-            "Don't Skip = warning screen, logos and intro movie, as the\n" +
-            "             original game does.\n" +
-            "Skip to Menu = straight to the title screen.\n" +
-            "Skip to Game = straight into gameplay: starts a New Game on\n" +
-            "             NORMAL at the map set on the Advanced page, and\n" +
-            "             skips the opening movie.";
+            "Don't Skip: warning, logos and intro movie, as in the original.\n" +
+            "Skip to Menu: straight to the title screen.\n" +
+            "Skip to Game: starts a New Game (Normal) on the map chosen under Level.";
         Set(skipIntrosLabel,  skipIntrosTip);
         Set(comboSkipIntros,  skipIntrosTip);
 
         const string decalsTip =
-            "Leaves a bullet hole on walls and other world geometry where your\n" +
-            "gunfire lands. Not in the original game, so it is off by default.\n" +
-            "Also on the Controls page of the in-game PC Options menu.";
+            "Bullet holes on walls where your shots land.\n" +
+            "Not in the original game, so off by default.";
         Set(decalsLabel,      decalsTip);
         Set(radioDecalsYes,   decalsTip);
         Set(radioDecalsNo,    decalsTip);
 
         const string renderTip =
-            "Which graphics API the game renders through.\n" +
-            "OpenGL (native) = the default and the most tested path.\n" +
-            "The rest go through ANGLE, which translates to another API:\n" +
-            "Direct3D 11 and Vulkan are worth trying if your OpenGL driver\n" +
-            "misbehaves (integrated graphics especially). WARP and Software\n" +
-            "render on the CPU — very slow, but they run without a working\n" +
-            "GPU driver at all.\n" +
-            "ANGLE needs libEGL.dll and libGLESv2.dll next to the exe; if they\n" +
-            "are missing the game falls back to native OpenGL and says so in\n" +
-            "the log.";
+            "Graphics API. OpenGL (native) is the default and the best tested.\n" +
+            "The others run through ANGLE: try Direct3D 11 or Vulkan if OpenGL misbehaves.\n" +
+            "WARP and Software render on the CPU (very slow).\n" +
+            "ANGLE needs libEGL.dll and libGLESv2.dll next to the exe.";
         Set(lblRender,        renderTip);
         Set(comboRender,      renderTip);
 
         const string shadowTip =
-            "Flashlight shadow map size. Higher is sharper and costs more\n" +
-            "GPU time. Only used by the shadow flashlight modes.\n" +
-            "8192 needs a recent GPU (~256 MB just for the map) and is\n" +
-            "clamped to the driver limit on GPUs that can't do it.\n" +
+            "Flashlight shadow map size (shadow flashlight modes only).\n" +
+            "Higher is sharper but costs more GPU; 8192 needs a recent GPU.\n" +
             "Console: shadowres <size>";
         Set(lblShadow,        shadowTip);
         Set(comboShadow,      shadowTip);
 
         const string minimapTip =
-            "On-screen minimap: shape and which corner it sits in.\n" +
-            "Size and opacity stay in the in-game options.\n" +
-            "Console: minimap";
+            "Minimap shape and screen corner.\n" +
+            "Size and opacity are in the in-game options. Console: minimap";
         Set(lblMinimap,       minimapTip);
         Set(comboMinimap,     minimapTip);
 
         const string preloadTip =
-            "Preload all map chunks at level start instead of streaming\n" +
-            "them in as you walk. Eliminates pop-in but uses more memory\n" +
-            "and lengthens the initial load. Yes is recommended; No =\n" +
-            "original PSX streaming.";
+            "Load every map chunk at level start instead of streaming them as you walk.\n" +
+            "No pop-in, but more memory and a longer first load. Recommended.";
         Set(chunksLabel,      preloadTip);
         Set(radioPreloadYes,  preloadTip);
         Set(radioPreloadNo,   preloadTip);
 
         const string pillarboxTip =
-            "How 4:3 black bars (pillarboxes) are applied on a widescreen\n" +
-            "(16:9 / wider) display. No effect on a 4:3 window.\n" +
-            "  Menus Only (default): 2D menus / save-load / load screen are\n" +
-            "  pillarboxed; 3D gameplay fills the screen (widescreen Hor+).\n" +
-            "  Yes: pillarbox everything - 2D menus AND 3D gameplay get bars.\n" +
-            "  No: no bars anywhere - 3D gameplay is Hor+ and menus stretch.";
+            "4:3 black bars on widescreen displays:\n" +
+            "Menus Only (default): bars on 2D screens; 3D gameplay fills the screen.\n" +
+            "Yes: bars everywhere.\n" +
+            "No: no bars; menus are stretched.";
         Set(refreshLabel,        pillarboxTip);
         Set(comboPillarbox,      pillarboxTip);
 
-        const string discTip =
-            "Which disc image file to boot (discs are identified by their\n" +
-            "ISO boot serial, filenames don't matter). Auto = USA, then PAL,\n" +
-            "then NTSC-J; picking a file boots exactly that image.\n" +
-            "[modified] marks fan translations / patched discs — their voice\n" +
-            "dub, story and item text are read straight off the disc. For a\n" +
-            "Spanish (or other) fan translation, also pick the matching\n" +
-            "Language in the title screen's options so the menus follow\n" +
-            "(or set `language = es` in config.cfg). PAL carries\n" +
-            "EN/DE/FR/ES/IT text; NTSC-J plays with English story text\n" +
-            "replaced by Japanese (Rev 1/2 discs).";
-        Set(regionLabel, discTip);
-        Set(comboDisc,   discTip);
-        Set(lblDisc,     discTip);
+        Set(regionLabel, DiscTip);
+        Set(comboDisc,   DiscTip);
+        Set(lblDisc,     DiscTip);
 
         const string levelTip =
-            "Which map to load when you start a New Game. Default map0_s00\n" +
-            "is the intro alley. Useful for jumping straight to a specific\n" +
-            "scene during testing.";
+            "Map a New Game starts on (default map0_s00, the intro alley).\n" +
+            "Handy for jumping to a specific scene when testing.";
         Set(label1,   levelTip);
         Set(comboMap, levelTip);
 
         const string audioTip =
-            "Speaker layout. Auto detects your Windows sound setup\n" +
-            "(a 5.1 system gets surround automatically). With rear\n" +
-            "speakers active, monster cries / doors / world sounds pan\n" +
-            "all around you and diffuse ambience layers play from the\n" +
-            "surrounds. HRTF = binaural 3D for headphones.\n" +
-            "Also live-switchable in-game: console AUDIOOUT.";
+            "Speaker layout. Auto follows your Windows sound setup.\n" +
+            "With surround speakers, sounds pan all around you. HRTF = 3D audio for headphones.\n" +
+            "In-game console: AUDIOOUT";
         Set(audioLabel,    audioTip);
         Set(comboAudioOut, audioTip);
 
         Set(chkRandomizer,
-            "Randomizer gamemode.\n\n" +
-            "New Game always opens in the police station (map2_s04). Every door\n" +
-            "then leads somewhere random — another area, another room, a miniboss,\n" +
-            "or nothing at all if it rolls locked. The door you came in through\n" +
-            "stays shut for 10 seconds.\n\n" +
-            "Monsters and item pickups are rerolled every time you enter an area.\n" +
-            "After 10 areas (or a 1% chance on any door) you land at the final\n" +
-            "boss, and your score picks which of the four endings you get.\n\n" +
-            "Takes over the Level dropdown, and forces the global chara pool on.");
+            "Randomizer mode: New Game starts in the police station and every door\n" +
+            "leads somewhere random. Monsters and items reroll each time you enter an area.\n" +
+            "After 10 areas you face the final boss; your score picks the ending.\n" +
+            "Overrides the Level setting.");
 
         const string uncensoredTip =
-            "Censor the school child enemies on a PAL/European disc.\n\n" +
-            "PAL is the only version that censored them into \"Mumblers\"; the\n" +
-            "original Grey Child model ships on the disc unused.\n\n" +
-            "Checked (default) = Mumblers, matching the retail PAL disc.\n" +
-            "Unchecked = restore the Grey Children, matching the US/NTSC content\n" +
-            "— so a PAL disc (which also carries every language) plays like the\n" +
-            "uncensored US version. No effect on USA / NTSC-J discs.";
+            "PAL and NTSC-J discs. Checked (default): the censored \"Mumblers\", as on\n" +
+            "the retail disc. Unchecked: the original Grey Children, as on the US disc.\n" +
+            "PAL censors them everywhere, NTSC-J in the school and the amusement park.\n" +
+            "No effect on a USA disc, which was never censored.";
+        Set(lblMenuType,   Loc.T("Which main menu the game shows: the US picture, "
+                                + "PAL's fog-only title, or the Japanese logo. "
+                                + "Auto follows the disc."));
+        Set(comboMenuType, Loc.T("Which main menu the game shows: the US picture, "
+                                + "PAL's fog-only title, or the Japanese logo. "
+                                + "Auto follows the disc."));
+        const string gameLangTip =
+            "Which language the game runs in. Automatic follows the disc: US English" +
+            " on a USA disc, PAL English on a PAL one, Japanese on NTSC-J.";
+        Set(lblGameLang,   Loc.T(gameLangTip));
+        Set(comboGameLang, Loc.T(gameLangTip));
         Set(lblUncensored,  uncensoredTip);
         Set(chkUncensored,  uncensoredTip);
 
         const string loggingTip =
-            "Write SH_DBG output to SilentHill.log next to the executable.\n" +
-            "Required for diagnosing crashes/regressions; small disk-write\n" +
-            "overhead. Leave set to Yes if you might report a bug.";
+            "Write a log to SilentHill.log next to the game.\n" +
+            "Needed to diagnose crashes; keep it on if you might report a bug.";
         Set(loggingLabel,  loggingTip);
         Set(loggingYes,    loggingTip);
         Set(loggingNo,     loggingTip);
 
         const string consoleTip =
-            "Yes = open a separate external console window that mirrors\n" +
-            "SH_DBG_ECHO output live. The in-game console can be toggled by\n" +
-            "holding ~ at any time if debug controls are enabled, so this is\n" +
-            "optional.";
+            "Open a separate console window with live debug output.\n" +
+            "Optional: with debug controls on, hold ~ in-game for the built-in console.";
         Set(consoleLabel,  consoleTip);
         Set(consoleYes,    consoleTip);
         Set(consoleNo,     consoleTip);
 
         const string aaTip =
-            "Antialiasing (MSAA) smooths jagged polygon edges in the 3D world.\n" +
-            "Higher = smoother but more GPU cost; textures, dither and 2D UI\n" +
-            "stay sharp. Falls back to Off automatically if the GPU can't\n" +
-            "provide it.";
+            "MSAA: smooths jagged 3D edges; higher costs more GPU.\n" +
+            "Textures and 2D UI stay sharp. Turns itself off if the GPU can't do it.";
         Set(aaLabel,   aaTip);
         Set(comboAA,   aaTip);
 
         const string postTip =
-            "Full-screen post-process look applied to the final image\n" +
-            "(CRT, scanlines, vignette, color grade, film grain, sharpen,\n" +
-            "PSX downsample, cinematic). Press F2 in-game to cycle it live.";
+            "Full-screen post-processing look (CRT, scanlines, vignette, film grain…).\n" +
+            "Cycle in-game with F2.";
         Set(postLabel, postTip);
         Set(comboPost, postTip);
 
         const string toneTip =
-            "Tone mapping operator on the final image (Reinhard, ACES, Filmic).\n" +
-            "Softens highlights for a more filmic look. Press F3 in-game to cycle.";
+            "Tone mapping (Reinhard, ACES, Filmic): softens highlights for a filmic look.\n" +
+            "Cycle in-game with F3.";
         Set(toneLabel, toneTip);
         Set(comboTone, toneTip);
 
         const string flashTip =
-            "Flashlight rendering.\n" +
-            "Classic: the original PSX flashlight (per-vertex lighting - each\n" +
-            "  polygon corner is lit and the light is blended across the surface).\n" +
-            "Classic + Shadows: a per-pixel (fragment-shader) cone calibrated to\n" +
-            "  match the original's beam shape, brightness, room color and falloff\n" +
-            "  exactly - the classic look plus real-time shadows (monsters/props\n" +
-            "  cast dynamic shadows in the beam).\n" +
-            "Modern: a stylized per-pixel spotlight - hard dark surround, per-\n" +
-            "  surface shading and its own warm beam, like a modern horror game.\n" +
-            "Modern + Shadows: the Modern spotlight with real-time shadows.\n" +
-            "Per-pixel modes compute the light at every pixel instead of per\n" +
-            "  polygon corner. Cycle in-game with F4; beam brightness/size are\n" +
-            "  tunable with [ and ] or the flint/flsize console commands.";
+            "Classic: the original PSX flashlight (per-vertex).\n" +
+            "Classic + Shadows: the same look per-pixel, with real-time shadows.\n" +
+            "Modern: a stylized per-pixel spotlight.\n" +
+            "Modern + Shadows: Modern with real-time shadows.\n" +
+            "Cycle in-game with F4; [ and ] adjust the beam.";
         Set(flashLabel, flashTip);
         Set(comboFlash, flashTip);
 
-        Set(btnManager, "Manage texture packs, load-folder mods, and FMV mods: enable/disable and set load order.");
+        const string fogTip =
+            "How far you can see through the fog. The default (1.00) is the classic game.\n" +
+            "Anything below 1.00 lets you see the world beyond the fog: the whole town is\n" +
+            "drawn out to the horizon. Below about 0.70 the fog has only a minimal effect.\n" +
+            "Also in game: F10 > Graphics.";
+        Set(lblFog, fogTip);
+        Set(trackFog, fogTip);
+        Set(lblFogValue, fogTip);
 
-        Set(btnPlay, "Save current settings to config.cfg and launch SilentHillPC.exe.");
+        const string lineGapTip =
+            "Emulates the PlayStation's wait before each spoken line.\n" +
+            "On the console the screen stayed without a subtitle for about a second\n" +
+            "while the drive stopped and sought the next clip, then subtitle and voice came\n" +
+            "in together; the PC loads instantly. Normal matches the console, Short and Long\n" +
+            "halve and double the wait, Off removes it.";
+        Set(lblLineGap, lineGapTip);
+        Set(comboLineGap, lineGapTip);
+
+        Set(btnManager, "Manage texture packs, load-folder and FMV mods: enable, disable and set load order.");
+
+        Set(btnPlay, "Save settings and start the game.");
 
         // RA's tip reflects live sign-in state, so it gets its own refreshable pass.
         RefreshRaTooltip();
-        Set(btnChangelog, "Shows the LOCAL copy of CHANGELOG.md that's currently installed. (Build Settings and the update prompt preview other builds' changelogs.)");
-        Set(btnControls, "Customize keyboard and controller bindings, and toggle debug/cheat keys.");
-        Set(btnUpdate, "Check the selected branch for a build newer than any you've installed, and offer to update + switch to the latest.");
-        Set(btnBuildSettings, "Choose the repo, branch, and specific build the launcher tracks for updates.");
-        Set(downloadBuild, "Download (or re-download) the exact build selected in Build Settings, replacing your game files with it.");
+        Set(btnChangelog, "Show the changelog of the installed build.");
+        Set(btnControls, "Keyboard and controller bindings, plus debug/cheat keys.");
+        Set(btnUpdate, "Check the selected branch for a newer build and offer to update.");
+        Set(btnBuildSettings, "Choose the repo, branch and build to track for updates.");
+        Set(downloadBuild, "Download the build selected in Build Settings, replacing your game files.");
     }
 
     /// <summary>
@@ -925,11 +1276,11 @@ public partial class Form1 : Form
 
         comboMinimap.Items.Clear();
         comboMinimap.Items.AddRange(new object[] {
-            Loc.T("Off"),
-            Loc.T("Circle + Top Left"),     Loc.T("Circle + Top Right"),
-            Loc.T("Circle + Bottom Left"),  Loc.T("Circle + Bottom Right"),
-            Loc.T("Square + Top Left"),     Loc.T("Square + Top Right"),
-            Loc.T("Square + Bottom Left"),  Loc.T("Square + Bottom Right") });
+            "Off",
+            "Circle + Top Left",     "Circle + Top Right",
+            "Circle + Bottom Left",  "Circle + Bottom Right",
+            "Square + Top Left",     "Square + Top Right",
+            "Square + Bottom Left",  "Square + Bottom Right" });
 
         var modes = DisplayModes.GetModes();
 
@@ -954,10 +1305,36 @@ public partial class Form1 : Form
                 resolutions.Add((r.Item1, r.Item2));
         }
 
+        /* Standard 16:9 sizes the panel is big enough to frame. Some drivers --
+         * and every remote-desktop, capture or virtual display -- enumerate a
+         * handful of modes and nothing else, so a 1440p-capable screen could
+         * come up with no 2560x1440 entry at all. Bounded by the largest width
+         * and height actually reported, so nothing is offered to a display that
+         * cannot show it: exclusive fullscreen snaps to the nearest real mode
+         * (SDL_GetClosestDisplayMode) and windowed is exact. */
+        int maxW = 0, maxH = 0;
+        foreach (var r in resolutions)
+        {
+            if (r.w > maxW) maxW = r.w;
+            if (r.h > maxH) maxH = r.h;
+        }
+        foreach (var r in new[] { (1280, 720), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160) })
+        {
+            if (r.Item1 > maxW || r.Item2 > maxH)
+                continue;
+            if (seen.Add($"{r.Item1}x{r.Item2}"))
+                resolutions.Add((r.Item1, r.Item2));
+        }
+
         resolutions.Sort((a, b) => a.w != b.w ? b.w.CompareTo(a.w) : b.h.CompareTo(a.h));
 
         foreach (var r in resolutions)
             comboResolution.Items.Add($"{r.w}x{r.h}");
+
+        /* Last, under 320x240: every screen at the resolution the game itself
+         * uses (320x224 play, 640x448 Konami, 320x448 menus), not one fixed size. */
+        _nativeResText = Loc.T("Native (PSX)");
+        comboResolution.Items.Add(_nativeResText);
 
         // Unique refresh rates, highest first.
         var refreshRates = new List<int>();
@@ -972,6 +1349,27 @@ public partial class Form1 : Form
             comboRefresh.Items.Add(hz.ToString());
     }
 
+
+    /* Keeps the largest-first order PopulateDisplayOptions established. */
+    private void InsertResolutionSorted(string res)
+    {
+        var parts = res.Split('x');
+        int w, h;
+        if (parts.Length != 2 || !int.TryParse(parts[0], out w) || !int.TryParse(parts[1], out h) ||
+            w <= 0 || h <= 0)
+            return;
+
+        int at = comboResolution.Items.Count;
+        for (int i = 0; i < comboResolution.Items.Count; i++)
+        {
+            var p = comboResolution.Items[i].ToString().Split('x');
+            int iw, ih;
+            if (p.Length != 2 || !int.TryParse(p[0], out iw) || !int.TryParse(p[1], out ih))
+                continue;
+            if (w > iw || (w == iw && h > ih)) { at = i; break; }
+        }
+        comboResolution.Items.Insert(at, res);
+    }
 
     private void LoadConfig()
     {
@@ -1012,6 +1410,32 @@ public partial class Form1 : Form
         // (censored) → checked, so the box defaults on.
         chkUncensored.Checked = config.Get("uncensored", "0") == "0";
 
+        // Game language. Built once, then selected by code, because the row is
+        // a mix of what every disc carries and whatever packs are installed.
+        BuildGameLangList();
+        {
+            string gl = config.Get("language", "auto").Trim();
+            int    at = _gameLangCodes.FindIndex(
+                            c => string.Equals(c, gl, StringComparison.OrdinalIgnoreCase));
+
+            // An unknown or removed code lands on Automatic rather than on
+            // whatever happens to be first, which is what the game does too.
+            comboGameLang.SelectedIndex = at >= 0 ? at : 0;
+        }
+        UpdateDiscUi();
+
+        // Main-menu style. "auto" is the disc's own, which is what every
+        // existing config says and what the game defaults to, so it stays the
+        // first item rather than silently pinning a style on the next save.
+        {
+            string ms = config.Get("menu_style", "auto").Trim().ToLowerInvariant();
+            comboMenuType.SelectedIndex =
+                  ms == "us" || ms == "western" || ms == "ntsc" ? 1
+                : ms == "pal" || ms == "eur"                    ? 2
+                : ms == "japanese" || ms == "jp" || ms == "ntscj" ? 3
+                : 0;
+        }
+
         // fullscreen
         // fullscreen: 0 = windowed, 1 = exclusive fullscreen, 2 = borderless.
         // Dropdown order: Fullscreen(0), Windowed(1), Borderless(2).
@@ -1051,16 +1475,47 @@ public partial class Form1 : Form
         else
             comboFps.SelectedItem = "30";
 
-        /* Filtering. psx_dither carries BOTH the mode and, for anisotropic, the
-         * strength: 0 off, 1 dithering, 2 bilinear, 3 trilinear, 4..7
-         * anisotropic 2x/4x/8x/16x. One value means the launcher, the in-game
-         * row and config.cfg cannot disagree about what is selected, which two
-         * separate keys would have allowed. Index maps to it directly. */
+        /* Dithering and Filtering used to share one key (psx_dither), which meant
+         * the authentic dither could not be combined with a smoothing mode. They
+         * are separate keys now; a config that still only has the old one is
+         * translated here the same way the game translates it, so the launcher
+         * shows what is actually in effect.
+         *
+         * texture_filter indexes comboFiltering directly: 0 off, 1 bilinear,
+         * 2 trilinear, 3..6 anisotropic 2x/4x/8x/16x. */
+        int ditherOn = config.Get("dithering", "") == "1" ? 1 : 0;
         int filterIdx;
-        if (!int.TryParse(config.Get("psx_dither", "1"), out filterIdx))
-            filterIdx = 1; // default to dithering
-        if (filterIdx < 0 || filterIdx >= comboFiltering.Items.Count) filterIdx = 1;
+        bool haveNewKeys = config.Get("dithering", "") != "" ||
+                           config.Get("texture_filter", "") != "";
+
+        if (!int.TryParse(config.Get("texture_filter", "0"), out filterIdx))
+            filterIdx = 0;
+
+        if (!haveNewKeys)
+        {
+            int legacy;
+            if (!int.TryParse(config.Get("psx_dither", "1"), out legacy))
+                legacy = 1;
+            ditherOn  = (legacy == 1) ? 1 : 0;
+            filterIdx = (legacy <= 1) ? 0 : legacy - 1;  // 2..7 -> 1..6
+        }
+
+        if (filterIdx < 0 || filterIdx >= comboFiltering.Items.Count) filterIdx = 0;
         comboFiltering.SelectedIndex = filterIdx;
+        {
+            int ditherRes;
+            if (!int.TryParse(config.Get("dither_resolution", "480"), out ditherRes) || ditherRes < -1)
+                ditherRes = 480;
+            _ditherWanted = ditherOn != 0 ? ditherRes : DitherOff;
+        }
+
+        /* Scaling: how a render resolution below the window is scaled up to it.
+         * 0 integer, 1 nearest, 2 bilinear, 3 sharp bilinear. */
+        int scaleIdx;
+        if (!int.TryParse(config.Get("scaling", "2"), out scaleIdx))
+            scaleIdx = 2;
+        if (scaleIdx < 0 || scaleIdx >= comboScaling.Items.Count) scaleIdx = 2;
+        comboScaling.SelectedIndex = scaleIdx;
 
         // "Menus:" checkbox — also bilinear-filter menu/2D screens (config key menu_filter)
         checkBox1.Checked = config.Get("menu_filter", "0") == "1";
@@ -1105,6 +1560,28 @@ public partial class Form1 : Form
             comboFlash.SelectedIndex = fmIdx;
         }
 
+        // cutscene_line_gap_ms: the console's wait before each voiced line, as a
+        // scale (300 = the console).
+        // Presets only; a hand-set value that matches none shows the nearest
+        // preset and stays in the file unless the dropdown is changed.
+        {
+            int ms;
+            if (!int.TryParse(config.Get("cutscene_line_gap_ms", "300"), out ms)) ms = 300;
+            _lineGapLoadedIdx = LineGapIndexFor(ms);
+            comboLineGap.SelectedIndex = _lineGapLoadedIdx;
+        }
+
+        // fog_strength, snapped to the slider's 0.05 steps. A value the slider
+        // cannot show (set in game above 1.20) stays in the file unless moved.
+        {
+            float fs;
+            if (!float.TryParse(config.Get("fog_strength", "1.00"), System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture, out fs)) fs = 1.00f;
+            _fogLoadedStep = Math.Max(trackFog.Minimum, Math.Min(trackFog.Maximum, (int)Math.Round(fs / FogStep)));
+            trackFog.Value = _fogLoadedStep;
+            UpdateFogValueLabel();
+        }
+
         // Audio output (speaker layout): auto = OpenAL detects the system
         // layout. With rears active the game pans SFX on the full circle and
         // sends wide-stereo BGM layers to the surrounds.
@@ -1117,7 +1594,20 @@ public partial class Form1 : Form
         // resolution
         string w = config.Get("width", "640");
         string h = config.Get("height", "480");
-        comboResolution.SelectedItem = $"{w}x{h}";
+        string res = $"{w}x{h}";
+        /* A size set by hand in config.cfg, or one this machine's driver does
+         * not enumerate, still has to be selectable: without this the box comes
+         * up blank and the next Save writes whatever the user picks instead. */
+        if (config.Get("native_resolution", "0") == "1" && _nativeResText != null)
+        {
+            comboResolution.SelectedItem = _nativeResText;
+        }
+        else
+        {
+            if (!comboResolution.Items.Contains(res))
+                InsertResolutionSorted(res);
+            comboResolution.SelectedItem = res;
+        }
 
         // refresh rate is config-only now (auto-detected by default); keep the
         // hidden combo populated harmlessly so its references stay valid.
@@ -1184,6 +1674,8 @@ public partial class Form1 : Form
         radioPreloadYes.Checked = config.Get("preload_chunks", "1") == "1";
         radioPreloadNo.Checked = !radioPreloadYes.Checked;
 
+        /* Last: its list depends on the resolution and the 3D aspect above. */
+        RefreshDitherChoices();
     }
 
     private void SaveConfig()
@@ -1194,9 +1686,36 @@ public partial class Form1 : Form
             "0");                                        // Windowed
         config.Set("vsync", radioVsyncYes.Checked ? "1" : "0");
         // resolution
-        if (comboResolution.SelectedItem != null)
+        if (comboResolution.SelectedItem != null &&
+            comboResolution.SelectedItem.ToString() == _nativeResText)
+        {
+            /* The render size follows the game, so width/height only size the
+             * window: the desktop when fullscreen, otherwise the largest whole
+             * multiple of 320x240 that leaves room on the screen. */
+            var scr = Screen.PrimaryScreen;
+            int ww, wh;
+
+            if (comboFullscreen.SelectedIndex != 1)
+            {
+                ww = scr.Bounds.Width;
+                wh = scr.Bounds.Height;
+            }
+            else
+            {
+                int k = Math.Min(scr.WorkingArea.Width * 9 / 10 / 320,
+                                 scr.WorkingArea.Height * 9 / 10 / 240);
+                if (k < 2) k = 2;
+                ww = 320 * k;
+                wh = 240 * k;
+            }
+            config.Set("native_resolution", "1");
+            config.Set("width", ww.ToString());
+            config.Set("height", wh.ToString());
+        }
+        else if (comboResolution.SelectedItem != null)
         {
             var parts = comboResolution.SelectedItem.ToString().Split('x');
+            config.Set("native_resolution", "0");
             config.Set("width", parts[0]);
             config.Set("height", parts[1]);
         }
@@ -1242,9 +1761,19 @@ public partial class Form1 : Form
         if (comboFps.SelectedItem != null)
             config.Set("fps_cap", comboFps.SelectedItem.ToString());
 
-        // Filtering: dropdown index (0=Off, 1=Dithering, 2=Bilinear) -> int
+        /* Filtering and Dithering are independent keys. psx_dither is deliberately
+         * not written back: it only exists so an old config still loads, and
+         * leaving it alone keeps it from overriding these two on the next boot. */
         if (comboFiltering.SelectedIndex >= 0)
-            config.Set("psx_dither", comboFiltering.SelectedIndex.ToString());
+            config.Set("texture_filter", comboFiltering.SelectedIndex.ToString());
+        /* The choice, not what the list shows: under Native (PSX) the list
+         * shrinks to Native, and moving back to a resolution should find the
+         * choice still there. Off leaves dither_resolution for the next On. */
+        config.Set("dithering", _ditherWanted == DitherOff ? "0" : "1");
+        if (_ditherWanted != DitherOff)
+            config.Set("dither_resolution", _ditherWanted.ToString());
+        if (comboScaling.SelectedIndex >= 0)
+            config.Set("scaling", comboScaling.SelectedIndex.ToString());
         config.Set("menu_filter", checkBox1.Checked ? "1" : "0");
 
         // Antialiasing (MSAA): dropdown index 0..3 -> msaa 0/2/4/8
@@ -1274,6 +1803,13 @@ public partial class Form1 : Form
             config.Set("flashlight_shadows", (fmIdx == 1 || fmIdx == 3) ? "1" : "0");
         }
 
+        if (comboLineGap.SelectedIndex >= 0 &&
+            (comboLineGap.SelectedIndex != _lineGapLoadedIdx || config.Get("cutscene_line_gap_ms", "") == ""))
+            config.Set("cutscene_line_gap_ms", LineGapValues[comboLineGap.SelectedIndex].ToString());
+
+        if (trackFog.Value != _fogLoadedStep)
+            config.Set("fog_strength", (trackFog.Value * FogStep).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+
         // Audio output dropdown -> audio_output string id.
         if (comboAudioOut.SelectedIndex >= 0)
             config.Set("audio_output", AudioOutputIds[comboAudioOut.SelectedIndex]);
@@ -1287,6 +1823,23 @@ public partial class Form1 : Form
 
         config.Set("randomizer", chkRandomizer.Checked ? "1" : "0");
         config.Set("uncensored", chkUncensored.Checked ? "0" : "1"); // checked = censored
+
+        // By INDEX into the parallel code list, for the same reason as below:
+        // the visible names are translated, the codes are not.
+        if (_gameLangLockedBy == null &&
+            comboGameLang.SelectedIndex >= 0 &&
+            comboGameLang.SelectedIndex < _gameLangCodes.Count)
+            config.Set("language", _gameLangCodes[comboGameLang.SelectedIndex]);
+
+        // Read by INDEX, never by item text: the items are region codes the
+        // game parses, and Loc must never be able to change what lands here.
+        switch (comboMenuType.SelectedIndex)
+        {
+            case 1:  config.Set("menu_style", "us");       break;
+            case 2:  config.Set("menu_style", "pal");      break;
+            case 3:  config.Set("menu_style", "japanese"); break;
+            default: config.Set("menu_style", "auto");     break;
+        }
 
         // Level: persist only the map id, not the " - description" suffix. Skipped
         // while the randomizer owns the row — the selection is the synthetic
@@ -1303,6 +1856,58 @@ public partial class Form1 : Form
 
     // Dropdown index -> audio_output config id (matches the game's parser).
     private static readonly string[] AudioOutputIds = { "auto", "stereo", "quad", "51", "71", "hrtf" };
+
+    // Fog/World Visibility slider -> fog_strength. Capped at 1.20 rather than
+    // the game's 2.0: past that the town is already fully fogged out.
+    private const float FogStep = 0.05f;
+    private int _fogLoadedStep = 22;
+
+    // A "No" holds until the launcher is closed; "Do Not Ask Again" is saved.
+    private static bool s_pgxpFogDeclined;
+
+    private void AskPgxpForDistantWorld()
+    {
+        if (trackFog.Value * FogStep >= 0.999f || pgxpYes.Checked || s_pgxpFogDeclined)
+            return;
+        if (config.Get("launcher_warn_pgxp_fog", "1").Trim() == "0")
+            return;
+
+        using (var dlg = new SilentHillPC_Launcher.PgxpFogDialog())
+        {
+            dlg.ShowDialog(this);
+            switch (dlg.Result)
+            {
+                case SilentHillPC_Launcher.PgxpFogDialog.Choice.Yes:
+                    pgxpYes.Checked = true;
+                    break;
+                case SilentHillPC_Launcher.PgxpFogDialog.Choice.NeverAsk:
+                    config.EnsureLauncherSection();
+                    config.Set("launcher_warn_pgxp_fog", "0");
+                    config.Save();
+                    break;
+                default:
+                    s_pgxpFogDeclined = true;
+                    break;
+            }
+        }
+    }
+
+    private void UpdateFogValueLabel()
+    {
+        lblFogValue.Text = (trackFog.Value * FogStep).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    // Dialog Pause dropdown -> cutscene_line_gap_ms (CD seek before each voice
+    // line). 300 is the engine default.
+    private static readonly int[] LineGapValues = { 0, 150, 300, 600 };
+    private int _lineGapLoadedIdx = 2;
+    private static int LineGapIndexFor(int ms)
+    {
+        if (ms <= 0)   return 0;
+        if (ms <= 220) return 1;
+        if (ms <= 450) return 2;
+        return 3;
+    }
 
     private const string RandomizerMapEntry = "Randomizer Enabled";
 
@@ -1397,20 +2002,36 @@ public partial class Form1 : Form
 
     private void btnPlay_Click(object sender, EventArgs e)
     {
-        SaveConfig();
-        WarnIfResidentTexturesOff();
+        // The simple view writes its own file and leaves the advanced
+        // settings in config.cfg exactly as they are.
+        if (_simpleMode)
+        {
+            SimpleSave();
+        }
+        else
+        {
+            SaveConfig();
+            WarnIfResidentTexturesOff();
+        }
 
         string exePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SilentHillPC.exe");
 
         if (!File.Exists(exePath))
         {
-            MessageBox.Show("SilentHillPC.exe not found.");
+            MessageBox.Show(Loc.T("SilentHillPC.exe not found."));
             return;
         }
 
         try
         {
-            var p = Process.Start(exePath);
+            // The game opens config.cfg relative to its working directory; a
+            // shortcut with another "Start in" folder made it read (and write
+            // binds to) a different file than the one this launcher edits.
+            var p = Process.Start(new ProcessStartInfo(exePath)
+            {
+                WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory,
+                UseShellExecute  = false,
+            });
             if (p != null)
             {
                 /* THE stale-settings bug. The launcher loads config.cfg once at
@@ -1426,7 +2047,7 @@ public partial class Form1 : Form
                     p.EnableRaisingEvents = true;
                     p.Exited += (s2, e2) =>
                     {
-                        try { BeginInvoke((Action)(() => LoadConfig())); }
+                        try { BeginInvoke((Action)(() => { LoadConfig(); if (_simpleMode) SimpleLoad(); })); }
                         catch { /* launcher closing; nothing to refresh */ }
                     };
                 }
@@ -1450,7 +2071,7 @@ public partial class Form1 : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show("Failed to launch SilentHillPC.exe: " + ex.Message);
+            MessageBox.Show(Loc.F("Failed to launch SilentHillPC.exe: {0}", ex.Message));
             return;
         }
 
@@ -1465,7 +2086,7 @@ public partial class Form1 : Form
     private async void btnUpdate_Click(object sender, EventArgs e)
     {
         string installDir = AppDomain.CurrentDomain.BaseDirectory;
-        var settings = LauncherSettings.Load(config);
+        var settings = UpdateSettings();
 
         SetUpdateBusy(true);
         SetText(lblUpdateStatus, "Checking for updates...");
@@ -1476,6 +2097,17 @@ public partial class Form1 : Form
             var plan = await UpdateChecker.CheckAsync(installDir, ForceLatest(settings));
             if (!plan.HasUpdate) settings.RecordSeenAtLeast(config, plan.RemoteVersion);
 
+            // Realtime builds carry no launcher: a newer one from the latest
+            // official release is offered here, before the game's own update.
+            {
+                var launcherPlan = await UpdateChecker.CheckOfficialLauncherAsync(settings);
+                if (launcherPlan != null)
+                {
+                    await RunApplyAsync(installDir, launcherPlan, showFileConfirm: false);
+                    progUpdate.Style = ProgressBarStyle.Marquee;
+                }
+            }
+
             bool available = LauncherSettings.CompareVersions(plan.RemoteVersion, settings.GetSeen(config)) > 0;
             if (!available)
             {
@@ -1483,8 +2115,8 @@ public partial class Form1 : Form
                 SetText(lblUpdateStatus, "Up to date ({0}).", plan.RemoteVersion);
                 progUpdate.Visible = false;
                 MessageBox.Show(this,
-                    $"You're up to date!\n\nSource: {plan.RepoLabel}\nLatest: {plan.RemoteVersion}",
-                    "Check for Updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Loc.F("You're up to date!\n\nSource: {0}\nLatest: {1}", plan.RepoLabel, plan.RemoteVersion),
+                    Loc.T("Check for Updates"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -1494,13 +2126,18 @@ public partial class Form1 : Form
             // Always re-promptable: clicking the button offers the update every
             // time, even if you said "no" before. (View Changelog previews the
             // incoming build's notes without downloading it.)
-            bool wantUpdate = PromptUpdate("Update available",
-                $"A newer build is available: {plan.RemoteVersion}\n" +
-                $"Built: {plan.BuildDate}\n" +
-                $"Source: {plan.RepoLabel}\n\n" +
-                (plan.IsBeta ? "This build is on the BETA branch (newer than the latest alpha/stable build).\n\n" : "") +
-                (settings.IsLatestBuild ? "" : $"You currently have build '{settings.Build}' selected.\n") +
-                "Update to the latest build and switch to it now?",
+            bool wantUpdate = PromptUpdate(Loc.T("Update available"),
+                Loc.F("A newer build is available: {0}\nBuilt: {1}\nSource: {2}",
+                      plan.RemoteVersion, plan.BuildDate, plan.RepoLabel) + "\n\n" +
+                (plan.IsBeta ? Loc.T("This build is on the BETA branch (newer than the latest alpha/stable build).") + "\n\n" : "") +
+                (plan.IsRealtime ? Loc.T("This is an automatic realtime build, made from the latest changes and not tested first.") + "\n\n" : "") +
+                (plan.IsCustom
+                    ? Loc.F("This is the experimental build \"{0}\", not a normal release. " +
+                            "You stay on it until you pick another branch in Build Settings.",
+                            string.IsNullOrWhiteSpace(plan.BuildName) ? "custom" : plan.BuildName) + "\n\n"
+                    : "") +
+                (settings.IsLatestBuild ? "" : Loc.F("You currently have build '{0}' selected.", settings.Build) + "\n") +
+                Loc.T("Update to the latest build and switch to it now?"),
                 plan.ChangelogUrl);
             if (!wantUpdate)
             {
@@ -1512,7 +2149,9 @@ public partial class Form1 : Form
             bool applied = await RunApplyAsync(installDir, plan, showFileConfirm: false);
             if (applied)
             {
-                settings.Build = "latest";   // switch to latest
+                // Stay with whatever stream the user is on: a custom build keeps
+                // following its own named build, everything else tracks latest.
+                settings.Build = UpdateChecker.CustomFamilyLatestToken(settings.Build) ?? "latest";
                 if (!string.IsNullOrEmpty(plan.MigrateToBranch))
                     settings.Branch = plan.MigrateToBranch;   // auto-migrate alpha -> beta
                 settings.Save(config);
@@ -1521,7 +2160,8 @@ public partial class Form1 : Form
                 SetText(downloadBuild, "Redownload Build"); // latest is now installed
                 lblUpdateStatus.ForeColor = Color.LightGray;
                 SetText(lblUpdateStatus, "Up to date ({0}).", plan.RemoteVersion);
-                MessageBox.Show(this, "Update complete!", "Update", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, Loc.T("Update complete!"), Loc.T("Update"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                await UpdateEssentialModsAsync();
             }
             else
             {
@@ -1531,7 +2171,7 @@ public partial class Form1 : Form
         catch (Exception ex)
         {
             SetText(lblUpdateStatus, "Update failed (see message).");
-            MessageBox.Show(this, "Update failed:\n\n" + ex.Message, "Update error",
+            MessageBox.Show(this, Loc.F("Update failed:\n\n{0}", ex.Message), Loc.T("Update error"),
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
@@ -1562,23 +2202,23 @@ public partial class Form1 : Form
                 progUpdate.Visible = false;
                 SetText(lblUpdateStatus, "Build {0} is installed.", plan.RemoteVersion);
                 MessageBox.Show(this,
-                    $"Build {plan.RemoteVersion} is already installed.\n\nSource: {plan.RepoLabel}",
-                    "Download Build", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Loc.F("Build {0} is already installed.\n\nSource: {1}", plan.RemoteVersion, plan.RepoLabel),
+                    Loc.T("Download Build"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
             var others = plan.Changed.Where(f => !UpdateChecker.IsLauncherFile(f.Path)).ToList();
             var sb = new StringBuilder();
-            sb.AppendLine($"Download build {plan.RemoteVersion}?");
-            sb.AppendLine($"Built: {plan.BuildDate}");
-            sb.AppendLine($"Source: {plan.RepoLabel}");
+            sb.AppendLine(Loc.F("Download build {0}?", plan.RemoteVersion));
+            sb.AppendLine(Loc.F("Built: {0}", plan.BuildDate));
+            sb.AppendLine(Loc.F("Source: {0}", plan.RepoLabel));
             sb.AppendLine();
-            sb.AppendLine($"{others.Count} file(s) will be replaced with this build:");
+            sb.AppendLine(Loc.F("{0} file(s) will be replaced with this build:", others.Count));
             int i = 0;
             foreach (var f in others)
             {
                 if (i++ < 10) sb.AppendLine($"  • {f.Path}");
-                else { sb.AppendLine($"  • ... and {others.Count - 10} more"); break; }
+                else { sb.AppendLine("  • " + Loc.F("... and {0} more", others.Count - 10)); break; }
             }
             sb.AppendLine();
             bool hasExisting = File.Exists(Path.Combine(installDir, "SilentHillPC.exe"));
@@ -1586,14 +2226,14 @@ public partial class Form1 : Form
             MessageBoxIcon promptIcon;
             if (hasExisting)
             {
-                sb.AppendLine("This will overwrite your existing files. Are you sure you want to continue?");
-                promptTitle = "Overwrite existing files?";
+                sb.AppendLine(Loc.T("This will overwrite your existing files. Are you sure you want to continue?"));
+                promptTitle = Loc.T("Overwrite existing files?");
                 promptIcon  = MessageBoxIcon.Warning;
             }
             else
             {
-                sb.AppendLine("Download and install now?");
-                promptTitle = "Download Build";
+                sb.AppendLine(Loc.T("Download and install now?"));
+                promptTitle = Loc.T("Download Build");
                 promptIcon  = MessageBoxIcon.Information;
             }
             if (MessageBox.Show(this, sb.ToString(), promptTitle,
@@ -1610,8 +2250,9 @@ public partial class Form1 : Form
                 settings.RecordInstalled(config, plan.RemoteVersion);
                 lblUpdateStatus.ForeColor = Color.LightGray;
                 SetText(lblUpdateStatus, "Build {0} installed.", plan.RemoteVersion);
-                MessageBox.Show(this, $"Build {plan.RemoteVersion} installed!", "Download Build",
+                MessageBox.Show(this, Loc.F("Build {0} installed!", plan.RemoteVersion), Loc.T("Download Build"),
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
+                await UpdateEssentialModsAsync();
                 SilentAutoCheckForUpdates(); // refresh the update indicator
             }
             else
@@ -1622,7 +2263,7 @@ public partial class Form1 : Form
         catch (Exception ex)
         {
             SetText(lblUpdateStatus, "Download failed (see message).");
-            MessageBox.Show(this, "Download failed:\n\n" + ex.Message, "Download error",
+            MessageBox.Show(this, Loc.F("Download failed:\n\n{0}", ex.Message), Loc.T("Download error"),
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
@@ -1637,25 +2278,70 @@ public partial class Form1 : Form
         btnUpdate.Enabled     = !busy;
         downloadBuild.Enabled = !busy;
         btnPlay.Enabled       = !busy;
+        if (_sPlay != null) _sPlay.Enabled = !busy;
     }
 
     // Shared apply: a SEPARATE launcher self-update confirm (only when the
     // incoming launcher is strictly newer), an optional file-list confirm, then
     // the download/install with progress. Returns true if anything was installed.
+    /// <summary>After a build is installed: the mods installed from the Essential QoL
+    /// list whose catalog zip has changed are downloaded again and deployed, so an updated
+    /// mod reaches everyone who has it. Quiet when there is nothing to do or the catalog
+    /// can't be reached.</summary>
+    private async Task UpdateEssentialModsAsync()
+    {
+        try
+        {
+            var mgr = new ModManager(AppDomain.CurrentDomain.BaseDirectory, config);
+            mgr.Scan();
+            // QoL character packs the game moved into Additional Characters leave
+            // first, so they are never updated again.
+            try { CharacterCatalog.DropMigratedPacks(mgr); } catch { }
+            if (!mgr.Mods.Any(m => !string.IsNullOrEmpty(m.EssentialId))) return;
+            var cat = await EssentialMods.LoadAsync(mgr.ModsDir, System.Threading.CancellationToken.None);
+            if (cat == null) return;
+            var stale = EssentialMods.StaleMods(mgr, cat);
+            if (stale.Count == 0) return;
+
+            var updated = new List<string>();
+            var failures = new List<string>();
+            bool loose = config.Get("allow_loose_files", "0") == "1";
+            ProgressDialog.RunCancellable(this, Loc.T("Updating Essential QoL mods…"),
+                (r, cancelled) => { updated = EssentialMods.UpdateMods(mgr, stale, loose, failures, r, cancelled); });
+            if (updated.Count == 0 && failures.Count == 0) return;
+            string msg = updated.Count > 0
+                ? Loc.T("These Essential QoL mods were updated:") +"\n\n  " + string.Join("\n  ", updated)
+                : "";
+            if (failures.Count > 0)
+                msg += (msg.Length > 0 ? "\n\n" : "") +
+                       Loc.T("These could not be updated, and will be tried again with the next update:") +
+                       "\n\n  " + string.Join("\n  ", failures);
+            MessageBox.Show(this, msg, Loc.T("Essential QoL Mods"), MessageBoxButtons.OK,
+                failures.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, Loc.F("Updating the Essential QoL mods failed:\n\n{0}", ex.Message),
+                Loc.T("Essential QoL Mods"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     private async Task<bool> RunApplyAsync(string installDir, UpdateChecker.UpdatePlan plan, bool showFileConfirm)
     {
         var launcherEntry = plan.LauncherEntry;
         bool applyLauncher = false;
         if (launcherEntry != null && plan.LauncherIsNewer)
         {
-            var lmsg =
-                "Launcher has an update available, are you sure you want to update?\n\n" +
-                $"New launcher version: {plan.LauncherVersion}\n" +
-                $"Current version:      {LauncherSettings.OwnLauncherVersion()}\n" +
-                $"Build:  {plan.RemoteVersion}  ({plan.BuildDate})\n" +
-                $"Source: {plan.RepoLabel}\n\n" +
-                "The launcher is replaced and the new version loads the next time you open it.";
-            applyLauncher = MessageBox.Show(this, lmsg, "Launcher update",
+            var lmsg = Loc.F(
+                "An update for the launcher is available. Update it?\n\n" +
+                "New launcher version: {0}\n" +
+                "Current version: {1}\n" +
+                "Build: {2} ({3})\n" +
+                "Source: {4}\n\n" +
+                "The launcher is replaced and the new version loads the next time you open it.",
+                plan.LauncherVersion, LauncherSettings.OwnLauncherVersion(),
+                plan.RemoteVersion, plan.BuildDate, plan.RepoLabel);
+            applyLauncher = MessageBox.Show(this, lmsg, Loc.T("Launcher update"),
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
         }
 
@@ -1664,16 +2350,18 @@ public partial class Form1 : Form
         if (applyOthers && showFileConfirm)
         {
             var sb = new StringBuilder();
-            sb.AppendLine($"{others.Count} file(s) to {(plan.Mode == "zip" ? "install (from zip)" : "download")}:");
+            sb.AppendLine(plan.Mode == "zip"
+                ? Loc.F("{0} file(s) to install (from zip):", others.Count)
+                : Loc.F("{0} file(s) to download:", others.Count));
             int i = 0;
             foreach (var f in others)
             {
                 if (i++ < 10) sb.AppendLine($"  • {f.Path}");
-                else { sb.AppendLine($"  • ... and {others.Count - 10} more"); break; }
+                else { sb.AppendLine("  • " + Loc.F("... and {0} more", others.Count - 10)); break; }
             }
             sb.AppendLine();
-            sb.AppendLine("Continue?");
-            applyOthers = MessageBox.Show(this, sb.ToString(), "Update",
+            sb.AppendLine(Loc.T("Continue?"));
+            applyOthers = MessageBox.Show(this, sb.ToString(), Loc.T("Update"),
                 MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes;
         }
 
@@ -1699,19 +2387,26 @@ public partial class Form1 : Form
 
         if (applyLauncher)
             MessageBox.Show(this,
-                "The launcher itself was updated — the new version loads the next time you open it.",
-                "Launcher updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                Loc.T("The launcher itself was updated — the new version loads the next time you open it."),
+                Loc.T("Launcher updated"), MessageBoxButtons.OK, MessageBoxIcon.Information);
         return true;
     }
 
     private void btnChangelog_Click(object sender, EventArgs e)
     {
         string changelogPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "CHANGELOG.md");
+        string realtimePath  = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, LauncherSettings.RealtimeChangelogFile);
+        if (LauncherSettings.Load(config).UsesRealtime && File.Exists(realtimePath))
+        {
+            ChangelogViewer.Show(this, Loc.T("Silent Hill PC Port — Realtime builds (installed)"),
+                File.ReadAllText(realtimePath, System.Text.Encoding.UTF8));
+            return;
+        }
         string text = File.Exists(changelogPath)
             ? File.ReadAllText(changelogPath, System.Text.Encoding.UTF8)
-            : "CHANGELOG.md not found next to the launcher.\n\n" +
-              "Run 'Check for Updates' to download the latest build which includes the changelog.";
-        ChangelogViewer.Show(this, "Silent Hill PC Port — Changelog (installed)", text);
+            : Loc.T("CHANGELOG.md not found next to the launcher.\n\n" +
+                    "Run 'Check for Updates' to download the latest build, which includes the changelog.");
+        ChangelogViewer.Show(this, Loc.T("Silent Hill PC Port — Changelog (installed)"), text);
     }
 
     // Update prompt with a "View Changelog" button that previews the INCOMING
@@ -1734,16 +2429,32 @@ public partial class Form1 : Form
         })
         {
             var lbl    = new Label  { Text = message, Left = 14, Top = 14, Width = 404, Height = 112, AutoSize = false };
-            var btnCl  = new Button { Text = "View Changelog", Left = 14,  Top = 150, Width = 120, Height = 28 };
-            var btnYes = new Button { Text = "Update",         Left = 246, Top = 150, Width = 80,  Height = 28 };
-            var btnNo  = new Button { Text = "Not now",        Left = 332, Top = 150, Width = 86,  Height = 28, DialogResult = DialogResult.Cancel };
+            var btnCl  = new Button { Text = Loc.T("View Changelog"), Left = 14,  Top = 150, Width = 120, Height = 28 };
+            var btnYes = new Button { Text = Loc.T("Update"),         Left = 246, Top = 150, Width = 80,  Height = 28 };
+            var btnNo  = new Button { Text = Loc.T("Not now"),        Left = 332, Top = 150, Width = 86,  Height = 28, DialogResult = DialogResult.Cancel };
+
+            // Translations run longer than the English this was laid out for:
+            // grow the label to its text and each button to its caption.
+            int textH = TextRenderer.MeasureText(message, dlg.Font, new Size(lbl.Width, 0),
+                                                 TextFormatFlags.WordBreak).Height;
+            if (textH > lbl.Height)
+            {
+                int grow = textH - lbl.Height + 4;
+                lbl.Height += grow;
+                foreach (var b in new[] { btnCl, btnYes, btnNo }) b.Top += grow;
+                dlg.ClientSize = new Size(dlg.ClientSize.Width, dlg.ClientSize.Height + grow);
+            }
+            foreach (var b in new[] { btnCl, btnYes, btnNo })
+                b.Width = Math.Max(b.Width, TextRenderer.MeasureText(b.Text, dlg.Font).Width + 20);
+            btnNo.Left  = dlg.ClientSize.Width - 14 - btnNo.Width;
+            btnYes.Left = btnNo.Left - 6 - btnYes.Width;
             btnYes.Click += (s, e) => { update = true; dlg.Close(); };
             btnCl.Enabled = !string.IsNullOrWhiteSpace(changelogUrl);
             btnCl.Click += async (s, e) =>
             {
                 btnCl.Enabled = false;
-                try { ChangelogViewer.Show(dlg, "Changelog — incoming build", await UpdateChecker.FetchTextAsync(changelogUrl)); }
-                catch (Exception ex) { MessageBox.Show(dlg, "Couldn't load the changelog:\n\n" + ex.Message, "Changelog", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                try { ChangelogViewer.Show(dlg, Loc.T("Changelog — incoming build"), await UpdateChecker.FetchTextAsync(changelogUrl)); }
+                catch (Exception ex) { MessageBox.Show(dlg, Loc.F("Couldn't load the changelog:\n\n{0}", ex.Message), Loc.T("Changelog"), MessageBoxButtons.OK, MessageBoxIcon.Warning); }
                 finally { btnCl.Enabled = true; }
             };
 
@@ -1773,6 +2484,8 @@ public partial class Form1 : Form
 
     private void ApplyDarkToControl(Control c, Color back, Color panelBack, Color text)
     {
+        // The simple view has its own, always dark, colours.
+        if (c is SimpleScene) return;
         if (c is Panel)
             c.BackColor = panelBack;
         else if (c is ComboBox)
@@ -1799,29 +2512,32 @@ public partial class Form1 : Form
         if (me != null && me.Button != MouseButtons.Left)
             return;
 
-        string about =
-    "This port is based on the decompiled Silent Hill 1 for PSX Source Code:\n\n" +
-    "https://github.com/Vatuu/silent-hill-decomp\n\n" +
+        string about = Loc.F(
+    "This port is based on the decompiled Silent Hill 1 for PSX source code:\n\n" +
+    "{0}\n\n" +
     "This launcher and port were created by Chris Hardin aka KushAstronaut " +
-    "(kushastronaut@icloud.com), with many thanks and a lot of help from " +
-    "Psycross, Claude Code, and the wonderful decompilation community.\n\n" +
+    "({1}), with many thanks and a lot of help from " +
+    "Psycross, Claude Code, and the decomp community.\n\n" +
     "The source code is available here:\n\n" +
-    "https://github.com/SlickAmogus/silent-hill-decomp\n\n" +
+    "{2}\n\n" +
     "You should never pay for this software, and you should always provide " +
     "your own legally obtained game data.\n\n" +
-    "Silent Hill is copyright © KONAMI";
-        MessageBox.Show(about, "About Silent Hill PC Port",
+    "Silent Hill is copyright © KONAMI",
+            "https://github.com/shdecompilations/silent-hill-decomp",
+            "kushastronaut@icloud.com",
+            "https://github.com/SlickAmogus/sh1pc");
+        MessageBox.Show(about, Loc.T("About Silent Hill PC Port"),
             MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private void comboResolution_SelectedIndexChanged(object sender, EventArgs e)
     {
-
+        RefreshDitherChoices();
     }
 
     private void btnManager_Click(object sender, EventArgs e)
     {
-        using (var f = new SilentHillPC_Launcher.ModManagerForm(config, AppDomain.CurrentDomain.BaseDirectory))
+        using (var f = new SilentHillPC_Launcher.ModManagerForm(config, AppDomain.CurrentDomain.BaseDirectory, CurrentGameLanguageCode()))
         {
             f.ShowDialog(this);
         }
@@ -1922,6 +2638,7 @@ public partial class Form1 : Form
 
     private void DarkModeCapture(Control c)
     {
+        if (c is SimpleScene) return;
         if (!_lightColors.ContainsKey(c))
             _lightColors[c] = new Color[] { c.BackColor, c.ForeColor };
 
@@ -1982,8 +2699,8 @@ public partial class Form1 : Form
             /* A corrupt or unreadable file must not stop the launcher opening --
              * fall back to the built-in banner and say why. */
             MessageBox.Show(this,
-                "The custom launcher background could not be loaded, so the default is being used.\n\n" + ex.Message,
-                "Custom background", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Loc.F("The custom launcher background could not be loaded, so the default is being used.\n\n{0}", ex.Message),
+                Loc.T("Custom background"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -1996,26 +2713,31 @@ public partial class Form1 : Form
          * handler races the item's Click, which may not have run yet. */
         if (_bannerMenu == null)
         {
+            // Items are created with their English so ApplyMenu can remember it;
+            // a language switch while the menu exists re-translates from there.
             _bannerMenu = new ContextMenuStrip();
             _bannerMenu.Items.Add("Change background", null, (s2, e2) => BannerChange());
             _bannerMenuReset = (ToolStripMenuItem)_bannerMenu.Items.Add("Reset", null, (s2, e2) => BannerReset());
             _bannerMenu.Items.Add(new ToolStripSeparator());
             _bannerMenuDark = (ToolStripMenuItem)_bannerMenu.Items.Add("Dark mode", null, (s2, e2) => DarkModeSet(!_darkMode));
+            _bannerMenuAdvanced = (ToolStripMenuItem)_bannerMenu.Items.Add("Advanced mode", null, (s2, e2) => SimpleSet(!_simpleMode, true));
             _bannerMenu.Items.Add("Cancel", null, (s2, e2) => { });
         }
 
+        Loc.ApplyMenu(_bannerMenu.Items);
         _bannerMenuReset.Visible = File.Exists(BannerCustomPath);
         _bannerMenuDark.Checked  = _darkMode;
+        _bannerMenuAdvanced.Checked = !_simpleMode;
         DarkModeStyleMenu(_bannerMenu);
-        _bannerMenu.Show(banner, e.Location);
+        _bannerMenu.Show((Control)sender ?? banner, e.Location);
     }
 
     private void BannerChange()
     {
         using (var dlg = new OpenFileDialog())
         {
-            dlg.Title  = "Choose a launcher background";
-            dlg.Filter = "Image files|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff|All files|*.*";
+            dlg.Title  = Loc.T("Choose a launcher background");
+            dlg.Filter = Loc.T("Image files") + "|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff|" + Loc.T("All files") + "|*.*";
 
             if (dlg.ShowDialog(this) != DialogResult.OK)
                 return;
@@ -2037,15 +2759,15 @@ public partial class Form1 : Form
             catch (Exception ex)
             {
                 MessageBox.Show(this,
-                    "That file could not be used as a background.\n\n" + ex.Message,
-                    "Change background", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    Loc.F("That file could not be used as a background.\n\n{0}", ex.Message),
+                    Loc.T("Change background"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
     }
 
     private void BannerReset()
     {
-        if (MessageBox.Show(this, "Are you sure?", "Reset background",
+        if (MessageBox.Show(this, Loc.T("Are you sure?"), Loc.T("Reset background"),
                             MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
 
@@ -2065,8 +2787,8 @@ public partial class Form1 : Form
         catch (Exception ex)
         {
             MessageBox.Show(this,
-                "The custom background could not be removed.\n\n" + ex.Message,
-                "Reset background", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Loc.F("The custom background could not be removed.\n\n{0}", ex.Message),
+                Loc.T("Reset background"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -2138,17 +2860,12 @@ public partial class Form1 : Form
 
         string text;
         if (signedIn)
-        {
-            text = "RetroAchievements: signed in as " + user +
-                   (enabled ? "." : " (achievements currently disabled).") +
-                   "\r\nClick to sign out or switch accounts.";
-        }
+            text = enabled
+                ? Loc.F("RetroAchievements: signed in as {0}.\nClick to sign out or switch accounts.", user)
+                : Loc.F("RetroAchievements: signed in as {0} (achievements disabled).\nClick to sign out or switch accounts.", user);
         else
-        {
-            text = "RetroAchievements: not signed in.\r\n" +
-                   "Click to sign in and earn achievements on your real RA account " +
-                   "(softcore, matched to your disc).";
-        }
+            text = Loc.T("RetroAchievements: not signed in.\n" +
+                         "Click to sign in and earn achievements (softcore, matched to your disc).");
         _raTip.SetToolTip(btnRA, text);
     }
 
@@ -2199,21 +2916,22 @@ public partial class Form1 : Form
         const string emailgmail = "kushastronaut@gmail.com";
         const string profileToken   = "@KushAstronaut";
 
-        string text =
-            "If you need help, please reach out to me on Discord " + profileToken + ", " +
-            "or by email at " + emailiCloud + " or " + emailgmail + ". " +
+        string text = Loc.F(
+            "If you need help, please reach out to me on Discord {0}, " +
+            "or by email at {1} or {2}. " +
             "I have created a Discord server for this port that you can join as well, " +
-            "here is the link: " + discordInvite + " - It will have helpful info, " +
-            "update news, and sometimes early releases.\r\n\r\n" +
+            "here is the link: {3} - It will have helpful info, " +
+            "update news, and sometimes early releases.\n\n" +
             "Tip: There are a lot of cheats and debug commands available, and to enable " +
             "them you have to turn on the debug controls setting in the controls menu of " +
             "the launcher. When they're on, you can hold ~ to toggle the console, and " +
             "press ~ again with it open to input a command. Type help or debug to get a " +
-            "list of different controls and commands!";
+            "list of different controls and commands!",
+            profileToken, emailiCloud, emailgmail, discordInvite);
 
         using (var dlg = new Form())
         {
-            dlg.Text = "Help";
+            dlg.Text = Loc.T("Get Help");
             dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
             dlg.StartPosition = FormStartPosition.CenterParent;
             dlg.MaximizeBox = false;
@@ -2251,11 +2969,22 @@ public partial class Form1 : Form
 
             var ok = new Button
             {
-                Text = "OK",
+                Text = Loc.T("OK"),
                 DialogResult = DialogResult.OK,
                 Size = new System.Drawing.Size(75, 23),
                 Location = new System.Drawing.Point(343, 203),
             };
+
+            // Most translations are longer than the English the 198px box was sized for.
+            int textH = TextRenderer.MeasureText(text, link.Font, new System.Drawing.Size(link.Width - 24, 0),
+                                                 TextFormatFlags.WordBreak).Height + 24;
+            if (textH > link.Height)
+            {
+                int grow = textH - link.Height;
+                link.Height += grow;
+                ok.Top += grow;
+                dlg.ClientSize = new System.Drawing.Size(dlg.ClientSize.Width, dlg.ClientSize.Height + grow);
+            }
 
             dlg.Controls.Add(link);
             dlg.Controls.Add(ok);
@@ -2269,12 +2998,12 @@ public partial class Form1 : Form
     {
         try
         {
-            Process.Start("https://github.com/SlickAmogus/silent-hill-decomp/issues");
+            Process.Start("https://github.com/SlickAmogus/sh1pc/issues");
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "Couldn't open the browser:\n" + ex.Message,
-                "Report Bug", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, Loc.F("Couldn't open the browser:\n{0}", ex.Message),
+                Loc.T("Report Bug"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -2283,8 +3012,8 @@ public partial class Form1 : Form
     private void button1_Click_1(object sender, EventArgs e)
     {
         var result = MessageBox.Show(this,
-            "Are you sure you would like to reset all settings to the default?",
-            "Reset Settings", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            Loc.T("Are you sure you would like to reset all settings to the default?"),
+            Loc.T("Reset Settings"), MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (result != DialogResult.Yes)
             return;
 
@@ -2296,8 +3025,8 @@ public partial class Form1 : Form
             {
                 if (s == null)
                 {
-                    MessageBox.Show(this, "Built-in default config is missing; nothing was changed.",
-                        "Reset Settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, Loc.T("Built-in default config is missing; nothing was changed."),
+                        Loc.T("Reset Settings"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 using (var f = File.Create(cfgPath))
@@ -2306,8 +3035,8 @@ public partial class Form1 : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "Couldn't write config.cfg:\n" + ex.Message,
-                "Reset Settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, Loc.F("Couldn't write config.cfg:\n{0}", ex.Message),
+                Loc.T("Reset Settings"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 

@@ -1,10 +1,11 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Text;
 
 namespace SilentHillPC_Launcher
 {
@@ -18,7 +19,11 @@ namespace SilentHillPC_Launcher
         public ModSource  Source;
         public bool       Enabled;     // Library: deploy?  TextureMods: active?
         public string     DisplayName;
+        public string     Author;
         public string     Description;
+        public string     ModInfoId;   // "id" from the mod's modinfo.txt, if it ships one
+        public string     EssentialId; // catalog id, when the Essential QoL list installed it
+        public string     EssentialSha; // sha256 of the catalog zip it was installed from
         public string     LibraryPath; // current on-disk path (folder / .zip / .rar / .7z; may be *.disabled)
         public bool       IsArchive;   // texture mod backed by a .zip/.rar/.7z (vs a loose folder)
         public bool       IsRar;       // .rar: extracted via UnRAR.dll
@@ -66,14 +71,18 @@ namespace SilentHillPC_Launcher
         [DataMember] public string Name;
         [DataMember] public bool   Enabled;
         [DataMember] public string DisplayName;
+        [DataMember] public string Author;
         [DataMember] public string Description;
+        [DataMember] public string EssentialId;
+        [DataMember] public string EssentialSha;
     }
 
     [DataContract]
     public class ModStateFile
     {
         [DataMember] public List<ModStateDto> Mods;
-        [DataMember] public bool DllWarningAck; /* "Don't show me again" on the DLL-mod install warning */
+        [DataMember] public List<string> DllModsAcked; /* the one-time game-code note, agreed to (CodeModAckKey) */
+        [DataMember] public bool PluginsTurnedOn;      /* enable_plugins is on because Apply turned it on */
     }
 
     /// <summary>
@@ -98,6 +107,7 @@ namespace SilentHillPC_Launcher
 
         public  string ModsDir         { get { return Path.Combine(_gameRoot, "mods"); } }
         private string GamedataDir     { get { return Path.Combine(_gameRoot, "gamedata"); } }
+        public string GameRoot         { get { return _gameRoot; } }
         private string TexturemodsDir  { get { return Path.Combine(GamedataDir, "texturemods"); } }
         private string LoadDir         { get { return Path.Combine(GamedataDir, "load"); } }
         private string FmvDir          { get { return Path.Combine(GamedataDir, "FMV"); } }
@@ -109,8 +119,12 @@ namespace SilentHillPC_Launcher
 
         public List<ModEntry> Mods = new List<ModEntry>();
 
-        /// <summary>"Don't show me again" on the DLL-mod install warning (persisted).</summary>
-        public bool DllWarningAck;
+        /// <summary>Mods the one-time game-code note was agreed to for, by
+        /// <see cref="CodeModAckKey"/> (persisted).</summary>
+        public HashSet<string> DllModsAcked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>enable_plugins is on because Apply turned it on (persisted).</summary>
+        private bool _pluginsTurnedOn;
 
         public ModManager(string gameRoot, ConfigManager config)
         {
@@ -141,6 +155,18 @@ namespace SilentHillPC_Launcher
             return IsZip(p) || IsRar(p) || IsSevenZip(p);
         }
 
+        /// <summary>The folder a library zip extracts into. Windows drops a trailing
+        /// space or dot from a path component, so "dogsound .zip" asks for a folder named
+        /// "dogsound " and then looks for one under a name the filesystem never wrote --
+        /// the zip is reported pending forever and never unpacks. Derive the name once,
+        /// here, so the pending check and the extract cannot disagree.</summary>
+        private static string LibraryZipFolder(string zipPath)
+        {
+            string n = Path.GetFileNameWithoutExtension(zipPath) ?? "";
+            n = n.TrimEnd(' ', '.');
+            return n.Length > 0 ? n : "mod";
+        }
+
         private static bool IsDisabled(string p) { return p.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase); }
 
         private static string StripDisabled(string p)
@@ -152,6 +178,34 @@ namespace SilentHillPC_Launcher
         /// reads it as a loose folder mod). <paramref name="archivePath"/> may be the
         /// enabled or *.disabled archive path.</summary>
         private static string ArchiveActiveFolder(string archivePath)   { return StripDisabled(archivePath) + ".extracted"; }
+
+        /// <summary>True if any ENABLED texture mod contains a file whose name satisfies
+        /// <paramref name="namePred"/>. Looks where the game looks: an in-place zip's
+        /// entries, an archive's .extracted folder, or a loose folder. A mod that cannot
+        /// be read cannot be the file either.</summary>
+        public bool EnabledTextureModHasFile(Func<string, bool> namePred)
+        {
+            foreach (var m in Mods)
+            {
+                if (m.Type != ModType.Texturemods || !m.Enabled) continue;
+                try
+                {
+                    if (m.IsInPlaceZip)
+                    {
+                        using (var za = ZipFile.OpenRead(m.LibraryPath))
+                            if (za.Entries.Any(e => namePred(Path.GetFileName(e.FullName)))) return true;
+                        continue;
+                    }
+                    string dir = m.IsExtractedArchive ? ArchiveActiveFolder(m.LibraryPath) : m.LibraryPath;
+                    if (Directory.Exists(dir) &&
+                        Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+                                 .Any(f => namePred(Path.GetFileName(f))))
+                        return true;
+                }
+                catch { }
+            }
+            return false;
+        }
         private static string ArchiveDisabledFolder(string archivePath) { return ArchiveActiveFolder(archivePath) + ".disabled"; }
 
         /// <summary>True if EVERY file entry in the zip is STORED (uncompressed): its
@@ -230,7 +284,7 @@ namespace SilentHillPC_Launcher
         {
             if (!Directory.Exists(ModsDir)) return new string[0];
             return Directory.GetFiles(ModsDir, "*.zip", SearchOption.TopDirectoryOnly)
-                            .Where(z => !Directory.Exists(Path.Combine(ModsDir, Path.GetFileNameWithoutExtension(z))))
+                            .Where(z => !Directory.Exists(Path.Combine(ModsDir, LibraryZipFolder(z))))
                             .ToArray();
         }
 
@@ -261,7 +315,7 @@ namespace SilentHillPC_Launcher
                 if (cancelled != null && cancelled()) return;
 
                 string dest = it.IsLibraryZip
-                    ? Path.Combine(ModsDir, Path.GetFileNameWithoutExtension(it.Path))
+                    ? Path.Combine(ModsDir, LibraryZipFolder(it.Path))
                     : ArchiveActiveFolder(it.Path);
 
                 bool ok;
@@ -283,7 +337,8 @@ namespace SilentHillPC_Launcher
         {
             Directory.CreateDirectory(ModsDir);
             var state  = LoadState();
-            DllWarningAck = state.DllWarningAck;
+            DllModsAcked = new HashSet<string>(state.DllModsAcked ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+            _pluginsTurnedOn = state.PluginsTurnedOn;
             var byName = new Dictionary<string, ModStateDto>(StringComparer.OrdinalIgnoreCase);
             foreach (var s in state.Mods) if (s.Name != null) byName[s.Name] = s;
 
@@ -303,7 +358,113 @@ namespace SilentHillPC_Launcher
                 else if (lookup.ContainsKey(keyL)) { ordered.Add(lookup[keyL]); lookup.Remove(keyL); }
             }
             ordered.AddRange(found.Where(m => lookup.ContainsKey(m.Source + "/" + m.Name)));
+            foreach (var m in ordered) ApplyModInfo(m);
             Mods = ordered;
+        }
+
+        // --- modinfo.txt ------------------------------------------------------
+
+        public const string ModInfoFile = "modinfo.txt";
+
+        /// <summary>Fill the name / author / description a mod ships in its modinfo.txt.
+        /// Only empty fields are filled, so whatever the user typed in "Edit" wins.</summary>
+        private void ApplyModInfo(ModEntry m)
+        {
+            Dictionary<string, string> info;
+            try { info = ReadModInfo(m); } catch { info = null; }
+            if (info == null) return;
+            string v;
+            if (info.TryGetValue("id", out v)) m.ModInfoId = v;
+            if (string.IsNullOrEmpty(m.DisplayName) && info.TryGetValue("name", out v))        m.DisplayName = v;
+            if (string.IsNullOrEmpty(m.Author)      && info.TryGetValue("author", out v))      m.Author = v;
+            if (string.IsNullOrEmpty(m.Description) && info.TryGetValue("description", out v)) m.Description = v;
+        }
+
+        /// <summary>modinfo.txt at the mod's root, or one folder down (a zip that wraps
+        /// everything in a folder named after the mod). Read where the mod really is: an
+        /// archive's extracted folder once it has one, else the archive itself.</summary>
+        private static Dictionary<string, string> ReadModInfo(ModEntry m)
+        {
+            string path = m.LibraryPath;
+            if (m.IsExtractedArchive)
+            {
+                string act = ArchiveActiveFolder(path), off = ArchiveDisabledFolder(path);
+                path = Directory.Exists(act) ? act : Directory.Exists(off) ? off : path;
+            }
+
+            if (Directory.Exists(path))
+            {
+                string f = Directory.EnumerateFiles(path, ModInfoFile, SearchOption.TopDirectoryOnly).FirstOrDefault();
+                if (f == null)
+                    foreach (var d in Directory.EnumerateDirectories(path))
+                        if ((f = Directory.EnumerateFiles(d, ModInfoFile, SearchOption.TopDirectoryOnly).FirstOrDefault()) != null)
+                            break;
+                return f == null ? null : ParseModInfo(File.ReadAllText(f));
+            }
+
+            if (File.Exists(path) && IsZip(path))
+            {
+                using (var za = ZipFile.OpenRead(path))
+                {
+                    var en = za.Entries.FirstOrDefault(e =>
+                        string.Equals(e.Name, ModInfoFile, StringComparison.OrdinalIgnoreCase) &&
+                        e.FullName.Replace('\\', '/').Count(c => c == '/') <= 1);
+                    if (en == null) return null;
+                    using (var r = new StreamReader(en.Open(), Encoding.UTF8))
+                        return ParseModInfo(r.ReadToEnd());
+                }
+            }
+            return null;
+        }
+
+        /// <summary>"key = value" lines; '#' starts a comment. Keys: id, name, author, description.</summary>
+        public static Dictionary<string, string> ParseModInfo(string text)
+        {
+            var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in text.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith("#")) continue;
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
+                if (v.Length > 0) d[k] = v;
+            }
+            return d;
+        }
+
+        // --- downloaded mods (Essential QoL) ----------------------------------
+
+        /// <summary>Put a downloaded mod .zip where it belongs and return the name it will
+        /// be listed under. Load/FMV mods are unpacked into the mods/ library right away
+        /// (no copy of the zip is kept); a texture pack goes to texturemods/ as is, and
+        /// Apply unpacks it when it is enabled. Null if cancelled or unrecognised.</summary>
+        public string InstallDownloadedZip(string zipPath, string fileName, Action<int, int, string> report,
+                                           Func<bool> cancelled)
+        {
+            ModType t = DetectDroppedType(zipPath);
+            if (t == ModType.Unknown) return null;
+            if (t == ModType.Texturemods)
+            {
+                Directory.CreateDirectory(TexturemodsDir);
+                string dest = Path.Combine(TexturemodsDir, fileName);
+                if (File.Exists(dest)) File.Delete(dest);
+                File.Copy(zipPath, dest);
+                return fileName;
+            }
+
+            string folder = LibraryZipFolder(fileName);
+            string dir = Path.Combine(ModsDir, folder);
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            bool ok;
+            try { ok = ExtractZip(zipPath, dir, report, cancelled); }
+            catch { ok = false; }
+            if (!ok)
+            {
+                try { Directory.Delete(dir, true); } catch { }
+                return null;
+            }
+            return folder;
         }
 
         private IEnumerable<ModEntry> ScanTextureMods(Dictionary<string, ModStateDto> saved)
@@ -370,7 +531,11 @@ namespace SilentHillPC_Launcher
                 Enabled      = enabled
             };
             ModStateDto s;
-            if (saved.TryGetValue(name, out s)) { e.DisplayName = s.DisplayName; e.Description = s.Description; }
+            if (saved.TryGetValue(name, out s))
+            {
+                e.DisplayName = s.DisplayName; e.Author = s.Author; e.Description = s.Description;
+                e.EssentialId = s.EssentialId; e.EssentialSha = s.EssentialSha;
+            }
             return e;
         }
 
@@ -402,7 +567,8 @@ namespace SilentHillPC_Launcher
             ModStateDto s;
             if (saved.TryGetValue(name, out s))
             {
-                e.Enabled = s.Enabled; e.DisplayName = s.DisplayName; e.Description = s.Description;
+                e.Enabled = s.Enabled; e.DisplayName = s.DisplayName; e.Author = s.Author; e.Description = s.Description;
+                e.EssentialId = s.EssentialId; e.EssentialSha = s.EssentialSha;
             }
             return e;
         }
@@ -431,9 +597,11 @@ namespace SilentHillPC_Launcher
             {
                 Mods = Mods.Select(m => new ModStateDto
                 {
-                    Name = m.Name, Enabled = m.Enabled, DisplayName = m.DisplayName, Description = m.Description
+                    Name = m.Name, Enabled = m.Enabled, DisplayName = m.DisplayName, Author = m.Author,
+                    Description = m.Description, EssentialId = m.EssentialId, EssentialSha = m.EssentialSha
                 }).ToList(),
-                DllWarningAck = DllWarningAck
+                DllModsAcked    = DllModsAcked.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList(),
+                PluginsTurnedOn = _pluginsTurnedOn
             };
             using (var fs = File.Create(StatePath))
                 new DataContractJsonSerializer(typeof(ModStateFile)).WriteObject(fs, f);
@@ -567,7 +735,7 @@ namespace SilentHillPC_Launcher
                 {
                     string dest = Path.Combine(home, Path.GetFileName(path.TrimEnd('\\', '/')));
                     if (!Directory.Exists(dest) &&
-                        !CopyTree(path, dest, report, "Importing " + Path.GetFileName(dest), cancelled))
+                        !CopyTree(path, dest, report, Loc.F("Importing {0}", Path.GetFileName(dest)), cancelled))
                     {
                         try { Directory.Delete(dest, true); } catch { }
                         return ImportResult.Skipped;
@@ -577,7 +745,7 @@ namespace SilentHillPC_Launcher
                 {
                     // An archive (.zip/.rar/.7z) — copy it in; Prepare() unpacks it after.
                     string dest = Path.Combine(home, Path.GetFileName(path));
-                    if (report != null) report(0, 0, "Copying " + Path.GetFileName(path));
+                    if (report != null) report(0, 0, Loc.F("Copying {0}", Path.GetFileName(path)));
                     if (!File.Exists(dest)) File.Copy(path, dest);
                 }
                 return ImportResult.Added;
@@ -723,6 +891,8 @@ namespace SilentHillPC_Launcher
         public class ApplyResult
         {
             public int Texture, Load, Fmv, Gameplay, Files, Skipped;
+            public int PluginMods;          /* applied mods that ship plugins/*.dll */
+            public bool PluginsTurnedOff;   /* this Apply turned enable_plugins back off */
             public bool LooseEnabled;
             public List<string> Warnings = new List<string>();
         }
@@ -738,18 +908,18 @@ namespace SilentHillPC_Launcher
                 bool activeNow = IsTextureActive(m);
                 if (m.Enabled && !activeNow)
                 {
-                    if (report != null) report(0, 0, "Enabling " + m.Label);
+                    if (report != null) report(0, 0, Loc.F("Enabling {0}", m.Label));
                     if (!EnableTexture(m, report, cancelled))
                     {
                         m.Enabled = false;
-                        result.Warnings.Add(m.Label + (cancelled != null && cancelled()
-                                                       ? ": unpack cancelled, left off"
-                                                       : ": enable failed"));
+                        result.Warnings.Add(cancelled != null && cancelled()
+                                            ? Loc.F("{0}: unpack cancelled, left off", m.Label)
+                                            : Loc.F("{0}: enable failed", m.Label));
                     }
                 }
                 else if (!m.Enabled && activeNow)
                 {
-                    if (report != null) report(0, 0, "Disabling " + m.Label);
+                    if (report != null) report(0, 0, Loc.F("Disabling {0}", m.Label));
                     DisableTexture(m);
                 }
             }
@@ -769,8 +939,11 @@ namespace SilentHillPC_Launcher
             }
 
             // 3) Deploy library mods (Gameplay, Load, FMV, TotalConversion, Preset)
-            if (report != null) report(0, 0, "Deploying mods…");
+            if (report != null) report(0, 0, Loc.T("Deploying mods…"));
             var plan = BuildDeployPlan(result);
+            // Read first: it moves downloads still sitting in load\CHARA out of the
+            // way of the undeploy below.
+            CharacterCatalog.ReadRecords(_gameRoot);
             var keep = new HashSet<string>(plan.Keys.Select(Rel), StringComparer.OrdinalIgnoreCase);
             var old  = ReadManifest();
             Undeploy(keep);
@@ -798,6 +971,29 @@ namespace SilentHillPC_Launcher
 
             bool loose = looseFileSupport || loadMods.Count > 0 || codeMods.Count > 0;
             _config.Set("allow_loose_files", loose ? "1" : "0");
+
+            // The game loads plugins/*.dll only with enable_plugins on. On while an
+            // applied mod ships a plugin; back off only if it was turned on here, so
+            // a value set by hand stays as it is. Read from disk first: the game
+            // and text editors write config.cfg too.
+            _config.RefreshFromDisk();
+            int pluginsVal;
+            bool pluginsOn = int.TryParse(_config.Get("enable_plugins", "0").Trim(), out pluginsVal) && pluginsVal != 0;
+            result.PluginMods = codeMods.Count(UsesPlugins);
+            if (result.PluginMods > 0 && !pluginsOn)
+            {
+                _config.Set("enable_plugins", "1");
+                _pluginsTurnedOn = true;
+            }
+            else if (result.PluginMods == 0 && _pluginsTurnedOn)
+            {
+                if (pluginsOn)
+                {
+                    _config.Set("enable_plugins", "0");
+                    result.PluginsTurnedOff = true;
+                }
+                _pluginsTurnedOn = false;
+            }
 
             _config.Save();
             result.LooseEnabled = loose;
@@ -893,15 +1089,16 @@ namespace SilentHillPC_Launcher
             {
                 int total = za.Entries.Count, i = 0;
                 string fullDest = Path.GetFullPath(dest);
+                string destPrefix = fullDest.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 Directory.CreateDirectory(dest);
                 foreach (var entry in za.Entries)
                 {
                     if (cancelled != null && cancelled()) return false;
                     i++;
-                    if (report != null) report(i, total, string.Format("Extracting {0}  ({1}/{2})",
+                    if (report != null) report(i, total, Loc.F("Extracting {0}  ({1}/{2})",
                         Path.GetFileName(zip), i, total));
                     string outPath = Path.GetFullPath(Path.Combine(dest, entry.FullName));
-                    if (!outPath.StartsWith(fullDest, StringComparison.OrdinalIgnoreCase)) continue; // zip-slip guard
+                    if (!outPath.StartsWith(destPrefix, StringComparison.OrdinalIgnoreCase)) continue; // zip-slip guard
                     if (string.IsNullOrEmpty(entry.Name)) { Directory.CreateDirectory(outPath); continue; }
                     Directory.CreateDirectory(Path.GetDirectoryName(outPath));
                     entry.ExtractToFile(outPath, true);
@@ -922,18 +1119,56 @@ namespace SilentHillPC_Launcher
             for (int i = 0; i < files.Length; i++)
             {
                 if (cancelled != null && cancelled()) return false;
-                if (report != null) report(i + 1, files.Length, string.Format("{0}  ({1}/{2})", label ?? "Copying", i + 1, files.Length));
+                if (report != null) report(i + 1, files.Length, string.Format("{0}  ({1}/{2})", label ?? Loc.T("Copying"), i + 1, files.Length));
                 File.Copy(files[i], files[i].Replace(src, dst), true);
             }
             return true;
         }
 
-        /// <summary>Deploy a gameplay mod's DLLs. WHITELISTED: only maps/*.dll ever
-        /// reaches the game folder -- a gameplay mod must never be able to overwrite
-        /// the game or launcher executables, config, or anything else in the root.
-        /// (A plugins/ runtime channel was reviewed and cut: no consumer, pure
-        /// attack surface.) load/ and FMV/ content is deployed by its own tracked
-        /// copiers; everything not on the whitelist is skipped and reported.</summary>
+        /// <summary>The DLLs Apply deploys from a library mod, as "maps/x.dll" or
+        /// "plugins/y.dll": the whitelist <see cref="CopyGameplayTracked"/> applies.</summary>
+        public static List<string> DeployableDlls(string libraryPath)
+        {
+            var list = new List<string>();
+            if (string.IsNullOrEmpty(libraryPath) || !Directory.Exists(libraryPath)) return list;
+            foreach (var file in Directory.GetFiles(libraryPath, "*.dll", SearchOption.AllDirectories))
+            {
+                string rel = file.Substring(libraryPath.Length).TrimStart('\\', '/').ToLowerInvariant().Replace('\\', '/');
+                if (rel.EndsWith(".dll") && !rel.Contains("..") && rel.Count(c => c == '/') == 1 &&
+                    (rel.StartsWith("maps/") || rel.StartsWith("plugins/")))
+                    list.Add(rel);
+            }
+            return list;
+        }
+
+        /// <summary>A library mod that brings game code of its own to deploy.</summary>
+        public static bool IsCodeMod(ModEntry m)
+        {
+            return m.Source == ModSource.Library &&
+                   (m.Type == ModType.Gameplay || m.Type == ModType.TotalConversion) &&
+                   DeployableDlls(m.LibraryPath).Count > 0;
+        }
+
+        private static bool UsesPlugins(ModEntry m)
+        {
+            return DeployableDlls(m.LibraryPath).Any(r => r.StartsWith("plugins/"));
+        }
+
+        /// <summary>What the one-time game-code note is remembered by: the mod's
+        /// name, plus the DLLs it named as unusual, so a mod that starts importing
+        /// something new is shown again.</summary>
+        public static string CodeModAckKey(ModEntry m, List<string> unusual)
+        {
+            string name = m.Name ?? "";
+            return unusual.Count == 0 ? name
+                 : name + "|" + string.Join(";", unusual.OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
+        }
+
+        /// <summary>Deploy a gameplay mod's DLLs. WHITELISTED: only maps/*.dll and
+        /// plugins/*.dll, one level deep, ever reach the game folder -- a gameplay mod
+        /// must never be able to overwrite the game or launcher executables, config,
+        /// or anything else in the root. load/ and FMV/ content is deployed by its own
+        /// tracked copiers; everything not on the whitelist is skipped and reported.</summary>
         private int CopyGameplayTracked(string src, string dstRoot, List<string> manifest, List<string> warnings)
         {
             int n = 0;
@@ -953,12 +1188,12 @@ namespace SilentHillPC_Launcher
                 bool isDll     = relLower.EndsWith(".dll");
                 if (relLower.Contains("..") || !(inMaps || inPlugins) || !isDll)
                 {
-                    warnings.Add("skipped (only maps/ and plugins/ DLLs deploy): " + rel);
+                    warnings.Add(Loc.F("skipped (only maps/ and plugins/ DLLs deploy): {0}", rel));
                     continue;
                 }
                 if (relLower.Count(c => c == '/') != 1)
                 {
-                    warnings.Add("skipped (nested path): " + rel);
+                    warnings.Add(Loc.F("skipped (nested path): {0}", rel));
                     continue;
                 }
 
@@ -999,7 +1234,10 @@ namespace SilentHillPC_Launcher
         // Apply leave files that are already right alone, ask before touching the
         // user's own files, and back those up the way the DLL path always has.
 
-        private Dictionary<string, string> BuildDeployPlan(ApplyResult result)
+        /// <summary>Final dst -> src map. <paramref name="candidates"/>, when given, also
+        /// collects every enabled mod's file for each dst (the losers of the priority
+        /// order included), which the overwrite preview needs.</summary>
+        private Dictionary<string, string> BuildDeployPlan(ApplyResult result, Dictionary<string, List<string>> candidates = null)
         {
             var plan = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1010,10 +1248,11 @@ namespace SilentHillPC_Launcher
                 try
                 {
                     string loadSub = FindDirNamed(m.LibraryPath, "load");
-                    if (loadSub != null && Directory.Exists(loadSub)) { PlanTree(loadSub, LoadDir, plan); result.Load++; }
+                    if (loadSub != null && Directory.Exists(loadSub))
+                    { PlanTree(loadSub, LoadDir, plan, candidates, TextOverrideTag(500 + codeMods.IndexOf(m), m)); result.Load++; }
 
                     string fmvSub = FindDirNamed(m.LibraryPath, "FMV");
-                    if (fmvSub != null && Directory.Exists(fmvSub)) { PlanVideosFlat(fmvSub, FmvDir, plan); result.Fmv++; }
+                    if (fmvSub != null && Directory.Exists(fmvSub)) { PlanVideosFlat(fmvSub, FmvDir, plan, candidates); result.Fmv++; }
                 }
                 catch (Exception ex) { result.Warnings.Add(m.Label + ": " + ex.Message); }
             }
@@ -1021,36 +1260,113 @@ namespace SilentHillPC_Launcher
             var loadMods = Mods.Where(m => m.Source == ModSource.Library && m.Enabled && m.Type == ModType.Load).ToList();
             foreach (var m in Enumerable.Reverse(loadMods))
             {
-                try { PlanTree(DeploySourceRoot(m.LibraryPath, ModType.Load), LoadDir, plan); result.Load++; }
+                try
+                {
+                    PlanTree(DeploySourceRoot(m.LibraryPath, ModType.Load), LoadDir, plan, candidates,
+                             TextOverrideTag(loadMods.IndexOf(m), m));
+                    result.Load++;
+                }
                 catch (Exception ex) { result.Warnings.Add(m.Label + ": " + ex.Message); }
             }
 
             var fmvMods = Mods.Where(m => m.Source == ModSource.Library && m.Enabled && m.Type == ModType.Fmv).ToList();
             foreach (var m in Enumerable.Reverse(fmvMods))
             {
-                try { PlanVideosFlat(m.LibraryPath, FmvDir, plan); result.Fmv++; }
+                try { PlanVideosFlat(m.LibraryPath, FmvDir, plan, candidates); result.Fmv++; }
                 catch (Exception ex) { result.Warnings.Add(m.Label + ": " + ex.Message); }
             }
+
+            // Downloads load after load\CHARA, so every mod's file of the same name wins
+            // over one -- except jojo670's old unversioned pack, which the downloads
+            // replace: its copy of a downloaded character is not deployed.
+            var downloaded = CharacterCatalog.DownloadedRels(_gameRoot);
+            var oldJojoRoots = loadMods.Where(IsOldJojoPack)
+                                       .Select(m => DeploySourceRoot(m.LibraryPath, ModType.Load)).ToList();
+            foreach (var dst in plan.Keys.ToList())
+                if (downloaded.Contains(Rel(dst)) &&
+                    oldJojoRoots.Any(r => plan[dst].StartsWith(r, StringComparison.OrdinalIgnoreCase)))
+                    plan.Remove(dst);
 
             return plan;
         }
 
-        private static void PlanTree(string src, string dstRoot, Dictionary<string, string> plan)
+        /// <summary>jojo670's Additional Characters from before the catalog: modinfo id
+        /// additionalcharacters, his name as author, and no version line.</summary>
+        private static bool IsOldJojoPack(ModEntry m)
+        {
+            if (!string.Equals(m.ModInfoId, "additionalcharacters", StringComparison.OrdinalIgnoreCase)) return false;
+            Dictionary<string, string> info;
+            try { info = ReadModInfo(m); } catch { return false; }
+            string v;
+            if (info == null) return false;
+            bool his = (info.TryGetValue("author", out v) && v.IndexOf("jojo670", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                       (m.Author ?? "").IndexOf("jojo670", StringComparison.OrdinalIgnoreCase) >= 0;
+            return his && !(info.TryGetValue("version", out v) && !string.IsNullOrWhiteSpace(v));
+        }
+
+        private static void PlanTree(string src, string dstRoot, Dictionary<string, string> plan,
+                                     Dictionary<string, List<string>> candidates, string ovrTag = null)
         {
             foreach (var file in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
             {
                 string rel = file.Substring(src.Length).TrimStart('\\', '/');
-                plan[Path.Combine(dstRoot, rel)] = file;
+                if (ovrTag != null) rel = RemapTextOverride(rel, ovrTag);
+                string dst = Path.Combine(dstRoot, rel);
+                plan[dst] = file;
+                AddCandidate(candidates, dst, file);
             }
         }
 
-        private static void PlanVideosFlat(string src, string dstRoot, Dictionary<string, string> plan)
+        /// <summary>Several text mods can be installed at once, so each one's
+        /// override file is deployed under load\text_overrides\ named by the mod's
+        /// priority instead of every mod overwriting load\text_overrides.txt. The
+        /// game reads them all in name order and the first file to replace a line
+        /// wins it, so the mod nearest the top of the list decides a conflict. A
+        /// file the player put in gamedata\load themselves is never touched.</summary>
+        private static string RemapTextOverride(string rel, string tag)
+        {
+            string norm = rel.Replace('/', '\\');
+            bool atRoot = string.Equals(norm, "text_overrides.txt", StringComparison.OrdinalIgnoreCase);
+            bool inDir  = norm.StartsWith("text_overrides\\", StringComparison.OrdinalIgnoreCase) &&
+                          norm.EndsWith(".txt", StringComparison.OrdinalIgnoreCase);
+            if (!atRoot && !inDir) return rel;
+
+            string leaf = atRoot ? "" : "_" + Path.GetFileNameWithoutExtension(norm);
+            return Path.Combine("text_overrides", tag + leaf + ".txt");
+        }
+
+        /// <summary>"007_my_dialogue_mod" — the deployed override file's name, so a
+        /// plain sort in the game reproduces this list's order (000 = top).</summary>
+        private static string TextOverrideTag(int priority, ModEntry m)
+        {
+            var sb = new StringBuilder();
+            foreach (char c in (m?.Name ?? "mod"))
+                sb.Append(char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : '_');
+            string slug = sb.ToString().Trim('_');
+            if (slug.Length > 40) slug = slug.Substring(0, 40);
+            if (slug.Length == 0) slug = "mod";
+            if (priority < 0) priority = 999;
+            return priority.ToString("000") + "_" + slug;
+        }
+
+        private static void PlanVideosFlat(string src, string dstRoot, Dictionary<string, string> plan,
+                                           Dictionary<string, List<string>> candidates)
         {
             foreach (var file in SafeFiles(src))
             {
                 if (!IsVideoFile(file)) continue;
-                plan[Path.Combine(dstRoot, Path.GetFileName(file))] = file;
+                string dst = Path.Combine(dstRoot, Path.GetFileName(file));
+                plan[dst] = file;
+                AddCandidate(candidates, dst, file);
             }
+        }
+
+        private static void AddCandidate(Dictionary<string, List<string>> candidates, string dst, string file)
+        {
+            if (candidates == null) return;
+            List<string> list;
+            if (!candidates.TryGetValue(dst, out list)) candidates[dst] = list = new List<string>();
+            list.Add(file);
         }
 
         /// <summary>Whether dst already holds exactly this source. File.Copy keeps the
@@ -1142,7 +1458,8 @@ namespace SilentHillPC_Launcher
         /// nothing happens to it.</summary>
         public OverwritePreview PreviewOverwrites()
         {
-            var plan = BuildDeployPlan(new ApplyResult());
+            var candidates = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var plan = BuildDeployPlan(new ApplyResult(), candidates);
             var old  = ReadManifest();
             var pv   = new OverwritePreview();
             foreach (var kv in plan)
@@ -1151,12 +1468,26 @@ namespace SilentHillPC_Launcher
                 string rel = Rel(dst);
                 if (!File.Exists(dst) || SameFile(kv.Value, dst)) continue;
                 DeployedRecord r;
-                if (!old.TryGetValue(rel, out r)) pv.Foreign.Add(rel);
+                if (!old.TryGetValue(rel, out r))
+                {
+                    // Untracked, but equal to what another enabled mod supplies: a
+                    // lower-priority mod's copy (left untracked because it matched a
+                    // file already there), now outranked. Not the user's; no question.
+                    if (!IsAnotherModsCopy(dst, candidates)) pv.Foreign.Add(rel);
+                }
                 else if (!MatchesRecord(dst, r)) pv.Modified.Add(rel);
             }
             pv.Foreign.Sort(StringComparer.OrdinalIgnoreCase);
             pv.Modified.Sort(StringComparer.OrdinalIgnoreCase);
             return pv;
+        }
+
+        private static bool IsAnotherModsCopy(string dst, Dictionary<string, List<string>> candidates)
+        {
+            List<string> list;
+            if (!candidates.TryGetValue(dst, out list)) return false;
+            foreach (var src in list) if (SameFile(src, dst)) return true;
+            return false;
         }
 
         private void DeployPlan(Dictionary<string, string> plan, Dictionary<string, DeployedRecord> old,
@@ -1168,7 +1499,7 @@ namespace SilentHillPC_Launcher
                 string dst = kv.Key;
                 string src = kv.Value;
                 string rel = Rel(dst);
-                if (report != null && (++i % 50) == 0) report(i, plan.Count, "Deploying " + rel);
+                if (report != null && (++i % 50) == 0) report(i, plan.Count, Loc.F("Deploying {0}", rel));
 
                 DeployedRecord r;
                 if (old.TryGetValue(rel, out r))

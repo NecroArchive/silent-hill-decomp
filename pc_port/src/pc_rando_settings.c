@@ -2,8 +2,8 @@
 /*
  * pc_rando_settings.c - in-game randomizer settings panel.
  *
- * A sibling of pc_ra_browser.c and it repeats that file's hard-won GL
- * constraints deliberately rather than sharing code:
+ * Copied from the old GL achievement browser's template (since removed), and
+ * it repeats that template's hard-won GL constraints deliberately:
  *   - its OWN GL program / VAO / textures, with full state save+restore, so it
  *     never clobbers PsyCross's or the console's programs.
  *   - LEGACY GLSL (attribute / varying / gl_FragColor, no #version).
@@ -26,6 +26,7 @@
 
 #include <SDL.h>
 #include <PsyX/common/glad.h>
+#include <PsyX/PsyX_backend.h>
 
 #include "stb_truetype.h"
 
@@ -87,14 +88,15 @@ static int rs_row_count(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* GL primitives (mirrors pc_ra_browser.c)                             */
+/* GL primitives (from the old GL achievement browser)               */
 /* ------------------------------------------------------------------ */
 
 static GLuint rs_make_shader(GLenum type, const char* src)
 {
     GLuint sh = glCreateShader(type);
     GLint  ok = 0;
-    glShaderSource(sh, 1, &src, NULL);
+    const char* parts[2] = { PsyX_Shader_Preamble(type == GL_FRAGMENT_SHADER, PSYX_GLSL_LEGACY), src };
+    glShaderSource(sh, 2, parts, NULL);
     glCompileShader(sh);
     glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
     if (!ok)

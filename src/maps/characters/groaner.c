@@ -351,30 +351,6 @@ void sharedFunc_800E384C_2_s00(s_SubCharacter* groaner)
     #define getIndex() (_gIdx)
 #endif
 
-#ifdef SH_PC_PORT
-    /* [GROANER] wake probe: lying dogs ("playing dead") reportedly never
-     * wake. Log the two alert gates once per second for the nearest
-     * Flag_5 dog so a street log shows which gate fails (hearing =
-     * noise*coef - dist via func_80070360; sound query = func_8006FD90). */
-    if (groanerProps.flags.val16[0] & GroanerFlag_5)
-    {
-        static int s_wakeLogTick = 0;
-        s32 _dist = Math_Vector2MagCalcSafeQ6(g_SysWork.playerWork.player.position.vx - groaner->position.vx,
-                                        g_SysWork.playerWork.player.position.vz - groaner->position.vz);
-        if (_dist < Q12(8.0f) && ++s_wakeLogTick >= 60)
-        {
-            s_wakeLogTick = 0;
-            SH_DBG("[GROANER] lying dist=%.2f noise=%d hear=%d losq=%d flags=0x%X anim=%d ctl=%d",
-                   (double)_dist / 4096.0,
-                   (int)g_SysWork.playerWork.player.properties.player.field_10C,
-                   (int)func_80070360(groaner, _dist, UNK_VAL),
-                   (int)func_8006FD90(groaner, 1, sharedData_800EEE3C_2_s00[getIndex()].field_0, sharedData_800EEE3C_2_s00[getIndex()].field_4),
-                   (unsigned)groanerProps.flags.val16[0],
-                   (int)groaner->model.anim.status,
-                   (int)groaner->model.controlState);
-        }
-    }
-#endif
 
     if (func_80070360(groaner, Math_Vector2MagCalcSafeQ6(g_SysWork.playerWork.player.position.vx - groaner->position.vx,
             g_SysWork.playerWork.player.position.vz - groaner->position.vz), UNK_VAL) != 0 ||
@@ -1350,6 +1326,9 @@ void sharedFunc_800E5EC4_2_s00(s_SubCharacter* groaner, s_AnmHeader* anmHdr, GsC
     groanerProps.targetHeadingAngle = groaner->rotation.vy;
 }
 
+#ifdef SH_PC_PORT
+#include "groaner_rodata_layout.h"
+#else
 extern s_Keyframe sharedData_800EEE54_2_s00[];
 extern s_Keyframe sharedData_800EF0AC_2_s00[];
 extern s_Keyframe sharedData_800EF19C_2_s00;
@@ -1371,6 +1350,7 @@ extern s_Keyframe sharedData_800F00EC_2_s00[];
 extern s_Keyframe sharedData_800F0268_2_s00[];
 extern s_Keyframe sharedData_800F03A8_2_s00[];
 extern s_Keyframe sharedData_800F04C0_2_s00[];
+#endif
 
 #define CopyData(arg0, data)                  \
 {                                             \

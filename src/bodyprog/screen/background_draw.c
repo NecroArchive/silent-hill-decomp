@@ -331,11 +331,11 @@ bool Screen_BackgroundMotionBlur(s32 vBlanks) // 0x80031CCC
 #endif
 
 #ifdef SH_PC_PORT
-    /* Arm the framebuffer-feedback store for the loading/transition blur ONLY —
-     * this is its one confirmed-good use. =2 is a short trailing window so a
-     * 1-frame gap can't flip it off; the HAL store decrements it and blanks the
-     * feedback rects once this stops drawing, keeping the store out of the
-     * still-broken per-map dream/cutscene overlays (g_PsxFeedbackStoreAllowed). */
+    /* Arm the framebuffer-feedback store for this frame. The HAL arms itself
+     * off any prim that samples a display buffer, which covers this one too;
+     * this stays because it is the one site that arms BEFORE the first such
+     * prim is drawn, so the trail has a frame to sample from immediately. =2 is
+     * a short trailing window so a 1-frame gap can't flip it off. */
     { extern int g_PsxFeedbackStoreAllowed; g_PsxFeedbackStoreAllowed = 2; }
 #endif
 
@@ -383,6 +383,27 @@ bool Screen_BackgroundMotionBlur(s32 vBlanks) // 0x80031CCC
 
             addPrimFast(ot, sprt, 4);
 
+#ifdef SH_PC_PORT
+            /* 127 is the decay frame: the copy takes one 5-bit level off the
+             * stored frame. While the loading screen steps every N vblanks the
+             * vblank count has the same parity on every step, so the choice is
+             * made per step there (see g_PcLoadScreenStep). */
+            {
+                extern bool Pc_LoadScreenPaced(void);
+                extern s32  g_PcLoadScreenStep;
+                const bool  decay = Pc_LoadScreenPaced() ? ((g_PcLoadScreenStep & 1) == 0)
+                                                         : ((VSync(SyncMode_Count) % vBlanks) == 0);
+
+                if (decay)
+                {
+                    setRGBC0(sprt, 127, 127, 127, PRIM_RECT | RECT_TEXTURE);
+                }
+                else
+                {
+                    setRGBC0(sprt, 128, 128, 128, PRIM_RECT | RECT_TEXTURE);
+                }
+            }
+#else
             if ((VSync(SyncMode_Count) % vBlanks) == 0)
             {
                 setRGBC0(sprt, 127, 127, 127, PRIM_RECT | RECT_TEXTURE);
@@ -391,6 +412,7 @@ bool Screen_BackgroundMotionBlur(s32 vBlanks) // 0x80031CCC
             {
                 setRGBC0(sprt, 128, 128, 128, PRIM_RECT | RECT_TEXTURE);
             }
+#endif
 
 #ifdef SH_PC_PORT
             setWH(sprt, tileW, 224);

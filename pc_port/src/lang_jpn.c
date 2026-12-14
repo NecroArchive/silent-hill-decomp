@@ -10,6 +10,7 @@
 #include "main/fsqueue.h"   /* FILE_VIN_OPTION_BIN, FILE_VIN_SAVELOAD_BIN */
 #include "pc_kanji.h"       /* Pc_KanjiIsLead (SJIS pair walk) */
 #include "lang_zh.h"
+#include "pc_config.h"
 #include "sh_log.h"
 
 /* NTSC-J menu text comes off the disc rather than out of the binary.
@@ -47,6 +48,55 @@ static const s_JpnPcOptEntry s_JpnPcOpt[] = {
 #include "lang_jpn_pcopt.inc"
 };
 #define JPN_PCOPT_COUNT ((int)(sizeof(s_JpnPcOpt) / sizeof(s_JpnPcOpt[0])))
+
+/* Title menu and inventory text retail NTSC-J drew in English: written in both
+ * languages, since the Chinese column is spelled in the fan font's own codes
+ * (see the header of lang_jpn_ui.inc). */
+typedef struct {
+    const char* us;
+    const char* jp; /* Shift-JIS */
+    const char* zh; /* JIS codes as drawn by the Chinese glyph set */
+} s_JpnUiEntry;
+
+static const s_JpnUiEntry s_JpnUi[] = {
+#include "lang_jpn_ui.inc"
+};
+#define JPN_UI_COUNT ((int)(sizeof(s_JpnUi) / sizeof(s_JpnUi[0])))
+
+static const s_JpnUiEntry s_JpnInv[] = {
+#include "lang_jpn_inv.inc"
+};
+#define JPN_INV_COUNT ((int)(sizeof(s_JpnInv) / sizeof(s_JpnInv[0])))
+
+static const char* JpnUiLookup(const s_JpnUiEntry* tbl, int count, const char* us)
+{
+    int i;
+
+    for (i = 0; i < count; i++)
+    {
+        if (tbl[i].us[0] == us[0] && strcmp(tbl[i].us, us) == 0)
+            return Pc_KanjiChineseActive() ? tbl[i].zh : tbl[i].jp;
+    }
+    return NULL;
+}
+
+const char* Pc_JpnInventoryLabel(const char* us)
+{
+    /* Keyed on the TEXT, not the disc: these are a compiled table, so they are
+     * just as available to a Japanese pack mounted on a PAL or US disc. (The
+     * main-menu strings are not -- those are read out of the Japanese disc's
+     * own VIN overlays, so they still need that disc.) */
+    if (!Pc_LangSjisActive() || us == NULL)
+        return NULL;
+    return JpnUiLookup(s_JpnInv, JPN_INV_COUNT, us);
+}
+
+const char* Pc_JpnUiText(const char* us)
+{
+    if (!Pc_LangSjisActive() || us == NULL)
+        return NULL;
+    return JpnUiLookup(s_JpnUi, JPN_UI_COUNT, us);
+}
 
 static char*       s_Arena;
 static const char* s_Text[JPN_MENU_COUNT];
@@ -237,6 +287,18 @@ const char* Pc_JpnMenuText(const char* us)
 
     if (us == NULL)
         return NULL;
+
+    /* English on a Japanese disc: every one of these would replace a compiled
+     * US literal with the disc's Japanese, which is exactly what this language
+     * exists to avoid. NULL means "keep what the port compiled". */
+    if (g_PcConfig.jpLanguage == JP_LANG_ENGLISH)
+        return NULL;
+
+    {
+        const char* ui = JpnUiLookup(s_JpnUi, JPN_UI_COUNT, us);
+        if (ui != NULL)
+            return ui;
+    }
 
     /* The port's own rows first. Not gated on s_Active -- these never came off
      * a disc, so they stand whether or not the overlays read. Gated on the

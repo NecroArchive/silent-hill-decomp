@@ -792,6 +792,18 @@ void HangedScratcher_Control_9(s_SubCharacter* scratcher)
         Collision_SurfaceGet(&surface, scratcher->position.vx, scratcher->position.vz);
         if (scratcher->health > Q12(100.0f) || surface.groundType == GroundType_7)
         {
+#ifdef SH_PC_PORT
+            /* Over this ground a scratcher on the ceiling cannot die: the
+             * damage code puts a killing blow back to 1 health there. That
+             * check is made where it was hit, this one where the blow left
+             * it. Killed beside such ground and knocked over it, it went back
+             * to the hunt with 0 health, which nothing can damage or aim at
+             * again. The same rule here keeps it an enemy that can be hit. */
+            if (scratcher->health <= Q12(0.0f))
+            {
+                scratcher->health = 1;
+            }
+#endif
             if (scratcherProps.flags & HangedScratcherFlag_1)
             {
                 scratcher->model.controlState = HangedScratcherControl_8;
@@ -1304,6 +1316,9 @@ void sharedFunc_800D2844_5_s00(s_SubCharacter* scratcher, s_AnmHeader* anmHdr, G
 }
 
 // Likely internal to this func, can keep in .c instead of .h.
+#ifdef SH_PC_PORT
+#include "hanged_scratcher_rodata_layout.h"
+#else
 extern s_Keyframe sharedData_800D9500_5_s00[];
 extern s_Keyframe sharedData_800D9654_5_s00;
 extern s_Keyframe sharedData_800D9668_5_s00;
@@ -1322,6 +1337,7 @@ extern s_Keyframe sharedData_800D9AF0_5_s00;
 extern s_Keyframe sharedData_800D9B04_5_s00;
 extern s_Keyframe sharedData_800D9B18_5_s00;
 extern s_Keyframe sharedData_800D9B2C_5_s00[];
+#endif
 
 void HangedScratcher_CollisionUpdate(s_SubCharacter* scratcher)
 {
@@ -1497,7 +1513,20 @@ void HangedScratcher_CollisionUpdate(s_SubCharacter* scratcher)
             keyframeIdx0   = relKeyframeIdx - ((relKeyframeIdx > 0) ? 1 : 0) - ((relKeyframeIdx >= 4) ? 1 : 0) - ((relKeyframeIdx >= 5) ? 1 : 0);
             keyframeIdx1   = relKeyframeIdx - ((relKeyframeIdx >= 3) ? 1 : 0) - ((relKeyframeIdx >= 4) ? 1 : 0) - ((relKeyframeIdx >= 8) ? 1 : 0);
 
+#ifdef SH_PC_PORT
+            /* PSX laid the next two keyframes immediately after this array.
+             * They are separate C objects on PC: indexing past the array
+             * reads unrelated data instead of the authored continuation. */
+            {
+                s_Keyframe* first = keyframeIdx0 < 5 ? &sharedData_800D9A00_5_s00[keyframeIdx0] :
+                                    keyframeIdx0 == 5 ? &sharedData_800D9A64_5_s00 : &sharedData_800D9A78_5_s00[0];
+                s_Keyframe* next = keyframeIdx1 < 5 ? &sharedData_800D9A00_5_s00[keyframeIdx1] :
+                                   keyframeIdx1 == 5 ? &sharedData_800D9A64_5_s00 : &sharedData_800D9A78_5_s00[0];
+                Collision_CharaCollisionSet(scratcher, first, next);
+            }
+#else
             Collision_CharaCollisionSet(scratcher, &sharedData_800D9A00_5_s00[keyframeIdx0], &sharedData_800D9A00_5_s00[keyframeIdx1]);
+#endif
             break;
 
         case ANIM_STATUS(HangedScratcherAnim_11, false):
@@ -1518,7 +1547,16 @@ void HangedScratcher_CollisionUpdate(s_SubCharacter* scratcher)
             keyframeIdx0   = relKeyframeIdx - ((relKeyframeIdx >= 2) ? 1 : 0) - ((relKeyframeIdx >= 8) ? 1 : 0);
             keyframeIdx1   = (relKeyframeIdx + 1) - ((relKeyframeIdx > 0) ? 1 : 0) - ((relKeyframeIdx >= 7) ? 1 : 0) - ((relKeyframeIdx >= 8) ? 1 : 0);
 
+#ifdef SH_PC_PORT
+            /* The final falling pose is the standalone keyframe at 9AF0,
+             * not element six of this six-element array. A bogus radius here
+             * lets the dying enemy fall through the floor before snapping up. */
+            Collision_CharaCollisionSet(scratcher,
+                keyframeIdx0 < 6 ? &sharedData_800D9A78_5_s00[keyframeIdx0] : &sharedData_800D9AF0_5_s00,
+                keyframeIdx1 < 6 ? &sharedData_800D9A78_5_s00[keyframeIdx1] : &sharedData_800D9AF0_5_s00);
+#else
             Collision_CharaCollisionSet(scratcher, &sharedData_800D9A78_5_s00[keyframeIdx0], &sharedData_800D9A78_5_s00[keyframeIdx1]);
+#endif
             break;
 
         case ANIM_STATUS(HangedScratcherAnim_15, false):

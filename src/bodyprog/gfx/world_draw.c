@@ -1,11 +1,13 @@
 #include "game.h"
 #include "pc_openworld.h"
 #ifdef SH_PC_PORT
+#include "pc_pick.h"
 #include <stdio.h>
 #include "sh_log.h"
 #include "pc_config.h"
 #include "pc_big_lm.h"
 #include "pc_playas.h"
+#include "pc_skin_chara.h"
 #ifdef SH_PC_PORT
 #include "main/fileinfo.h" /* g_GameRegion — PAL BG_ETC material-UV relocation */
 #endif
@@ -366,7 +368,7 @@ void Ipd_CloseRangeChunksInit(void) // 0x8003C3AC
     }
 
 #ifdef SH_PC_PORT
-    if (g_WorldEnvWork.isFogEnabled && !g_PcConfig.disableCulling)
+    if (g_WorldEnvWork.isFogEnabled && !PC_CULL_OFF())
 #else
     if (g_WorldEnvWork.isFogEnabled)
 #endif
@@ -432,13 +434,6 @@ void Ipd_CloseRangeChunksInit(void) // 0x8003C3AC
         pos1.vz = CLAMP(pos1.vz, temp_a2 + 1, temp_a2 + (Q12(2.5f) - 1));
     }
 
-#ifdef SH_PC_PORT
-    {
-        static s32 closeRangeLogCD = 0;
-        if ((closeRangeLogCD++ % 300) == 0) {
-        }
-    }
-#endif
     Ipd_ChunkInit(pos0.vx, pos0.vz, pos1.vx, pos1.vz);
 }
 
@@ -536,6 +531,34 @@ void WorldObject_ModelNameSet(s_WorldObjectModel* model, char* newStr) // 0x8003
 
     model->metadata.field_8 = 0;
 }
+
+#ifdef SH_PC_PORT
+bool Pc_CommonPickupInRange(const VECTOR3* pos)
+{
+    extern s_MapTerrain g_Map;
+    const VECTOR3*      pp = &g_SysWork.playerWork.player.position;
+    q19_12              dy = pos->vy - pp->vy;
+    s32                 dx;
+    s32                 dz;
+
+    /* Interiors only: rooms are short and first person sees across a cell
+     * edge within a few steps. Outdoors keeps the original per-cell items. */
+    if (g_Map.isExterior)
+    {
+        return false;
+    }
+
+    /* The floor test keeps an item on a storey above or below from showing
+     * through a stairwell or an unloaded room. */
+    if (dy > Q12(3.0f) || dy < Q12(-3.0f))
+    {
+        return false;
+    }
+    dx = FLOOR_TO_STEP(pos->vx, CHUNK_CELL_SIZE) - FLOOR_TO_STEP(pp->vx, CHUNK_CELL_SIZE);
+    dz = FLOOR_TO_STEP(pos->vz, CHUNK_CELL_SIZE) - FLOOR_TO_STEP(pp->vz, CHUNK_CELL_SIZE);
+    return dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1;
+}
+#endif
 
 void WorldGfx_ObjectAdd(s_WorldObjectModel* model, const VECTOR3* pos, const SVECTOR3* rot) // 0x8003C92C
 {
@@ -709,6 +732,9 @@ void Gfx_WorldObjectDraw(s_WorldObject* obj) // 0x8003CBA4
     rot.vz = Q10_TO_Q12(obj->rotationZ);
 
     Math_RotMatrixZxyNeg(&rot, &coord.coord);
+#ifdef SH_PC_PORT
+    Pc_Pick_WorldObjectPreDraw(obj, &coord);
+#endif
     Vw_CoordToWorldAndViewMatrices(&coord, &mats[1], &mats[0]);
 
     func_8003CC7C(obj->model, &mats[0], &mats[1]);
@@ -837,6 +863,12 @@ void func_8003CC7C(s_WorldObjectModel* model, MATRIX* viewMat, MATRIX* worldMat)
     }
 #endif
 
+#ifdef SH_PC_PORT
+    {
+        extern void Pc_DecalsNoteWorldObject(const s_ModelHeader* modelHdr, const MATRIX* worldMat);
+        Pc_DecalsNoteWorldObject(model->modelInfo.modelHdr, worldMat);
+    }
+#endif
     func_80057090(&model->modelInfo, &g_OrderingTable0[g_ActiveBufferIdx], 1, viewMat, worldMat, 0);
 }
 
@@ -1125,7 +1157,42 @@ void WorldGfx_HeldItemDraw(void) // 0x8003D058
         }
 
         Vw_CoordToWorldAndViewMatrices(coord, &worldMat, &viewMat);
+#ifdef SH_PC_PORT
+        if (heldItem->itemId != InvItemId_CutscenePhone)
+        {
+            MATRIX adj;
+            if (Pc_SkinChara_HeroGunAdjust(&adj))
+            {
+                MATRIX* mats[2] = { &worldMat, &viewMat };
+                s32 n, r, c;
+                for (n = 0; n < 2; n++)
+                {
+                    MATRIX src = *mats[n];
+                    for (r = 0; r < 3; r++)
+                    {
+                        for (c = 0; c < 3; c++)
+                            mats[n]->m[r][c] = (src.m[r][0] * adj.m[0][c] + src.m[r][1] * adj.m[1][c] + src.m[r][2] * adj.m[2][c]) >> 12;
+                        mats[n]->t[r] += (src.m[r][0] * adj.t[0] + src.m[r][1] * adj.t[1] + src.m[r][2] * adj.t[2]) >> 12;
+                    }
+                }
+            }
+        }
+#endif
+#ifdef SH_PC_PORT
+        /* Depth-tested like the hand holding it: as world geometry the weapon
+         * took the world's far-push and lost to a leg passing in front. */
+        {
+            extern int g_PsxActorDepth;
+            extern int g_PsxActorDepthHeld;
+            g_PsxActorDepth = 1;
+            g_PsxActorDepthHeld = 1;
+            func_80057090(&heldItem->bone.modelInfo, &g_OrderingTable0[g_ActiveBufferIdx], 1, &viewMat, &worldMat, 0);
+            g_PsxActorDepthHeld = 0;
+            g_PsxActorDepth = 0;
+        }
+#else
         func_80057090(&heldItem->bone.modelInfo, &g_OrderingTable0[g_ActiveBufferIdx], 1, &viewMat, &worldMat, 0);
+#endif
     }
 }
 
@@ -1576,6 +1643,16 @@ void WorldGfx_CharaModelProcessLoad(s_CharaModel* model) // 0x8003D9C8
 #endif
 }
 
+#ifdef SH_PC_PORT
+/* Console SCALE for the character about to be drawn, Q12. Set by
+ * Pc_Pick_CharaPreDraw and consumed by this draw, so a draw with no preceding
+ * set -- the save/load screen Harry -- cannot inherit the last one. */
+s32 g_PcCharaDrawScale = Q12(1.0f);
+
+void Pc_FlashlightPlayerBegin(void);
+void Pc_FlashlightPlayerEnd(void);
+#endif
+
 void func_8003DA9C(e_CharaId charaId, GsCOORDINATE2* boneCoords, s32 arg2, q3_12 timer, s32 arg4) // 0x8003DA9C
 {
     CVECTOR tintColor = { 0 };
@@ -1588,6 +1665,16 @@ void func_8003DA9C(e_CharaId charaId, GsCOORDINATE2* boneCoords, s32 arg2, q3_12
     }
 
     timer = CLAMP(timer, Q12(0.0f), Q12(1.0f));
+#ifdef SH_PC_PORT
+    /* The Larval Stalker's completed fade is invisible, not a stationary
+     * corpse. Its slot deliberately survives until the normal distance-based
+     * cleanup; do not let enhanced lighting/fog keep drawing that spent model. */
+    if (charaId == Chara_LarvalStalker && timer == Q12(1.0f))
+    {
+        g_PcCharaDrawScale = Q12(1.0f);
+        return;
+    }
+#endif
 
     // Something to do with items held by player.
     if (charaId == Chara_Harry)
@@ -1597,9 +1684,11 @@ void func_8003DA9C(e_CharaId charaId, GsCOORDINATE2* boneCoords, s32 arg2, q3_12
          * further below), so it needs its own no-cast flag — otherwise his gun/
          * pipe/flashlight throws a flashlight shadow even though his body doesn't. */
         { extern int g_PsyX_NoShadowCast; g_PsyX_NoShadowCast = 1; }
+        Pc_FlashlightPlayerBegin();
 #endif
         WorldGfx_HeldItemDraw();
 #ifdef SH_PC_PORT
+        Pc_FlashlightPlayerEnd();
         { extern int g_PsyX_NoShadowCast; g_PsyX_NoShadowCast = 0; }
 #endif
     }
@@ -1701,6 +1790,19 @@ void func_8003DA9C(e_CharaId charaId, GsCOORDINATE2* boneCoords, s32 arg2, q3_12
      * per-pixel light) it duly disappears, while every Modern/shadow mode kept it
      * lit and standing there forever. Rides the view-space FIFO per vertex. */
     { extern float g_PsyX_CharaFade; g_PsyX_CharaFade = (float)timer / 4096.0f; }
+    /* The player's own body (Play As and skinned replacements included) is
+     * flagged +2 so the cone shader can keep the beam off the parts of him
+     * behind his own flashlight, and takes no cone at all while the beam is
+     * redirected (follow-aim / first person): it leaves his chest, so a tilted
+     * beam would light his head or legs from inches away. The per-vertex light
+     * goes back to the game's own for the same reason (Pc_FlashlightPlayerBegin). */
+    if (boneCoords == g_SysWork.playerBoneCoords)
+    {
+        extern float g_PsyX_CharaFade;
+        extern int   g_PcFlashlightDirOverridden;
+        g_PsyX_CharaFade = (g_PcFlashlightDirOverridden ? 1.0f : g_PsyX_CharaFade) + 2.0f;
+        Pc_FlashlightPlayerBegin();
+    }
     /* [CHARAPRIM]: the draw chain below (func_80057090 -> func_8005AC50) only ever
      * sees a model header, never a chara, so the probe's subject is stamped here —
      * the one place both are in scope. */
@@ -1709,11 +1811,16 @@ void func_8003DA9C(e_CharaId charaId, GsCOORDINATE2* boneCoords, s32 arg2, q3_12
 #endif
     func_80045534(&g_WorldGfxWork.registeredCharaModels[charaId]->skeleton, &g_OrderingTable0[g_ActiveBufferIdx], arg2,
                   boneCoords, Q8_TO_Q12(CHARA_FILE_INFOS[charaId].field_6), ret, CHARA_FILE_INFOS[charaId].field_8);
+
+#ifdef SH_PC_PORT
+    g_PcCharaDrawScale = Q12(1.0f);
+#endif
 #ifdef SH_PC_PORT
     { extern int g_PcCharaPrimProbeActive; g_PcCharaPrimProbeActive = 0; }
     { extern int g_PcHideHarryFpsBody; g_PcHideHarryFpsBody = 0; }
     { extern int g_PsyX_NoShadowCast; g_PsyX_NoShadowCast = 0; }
     { extern float g_PsyX_CharaFade; g_PsyX_CharaFade = 0.0f; }
+    Pc_FlashlightPlayerEnd();
 #endif
 
     if (timer != Q12(0.0f))

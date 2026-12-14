@@ -1,4 +1,5 @@
-using System;
+﻿using System;
+using System.Diagnostics;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -22,15 +23,58 @@ namespace SilentHillPC_Launcher
         private readonly ConfigManager _config;
         private readonly string _gameRoot;
 
+        /// <summary>The launcher's current Game Language selection, which is the
+        /// user's intent even before it is saved; null falls back to the config.</summary>
+        private readonly string _gameLang;
+
         private ListView  _list;
+
+        // Essential QoL Mods: the downloadable catalog listed at the top of the list.
+        private EssentialCatalog _catalog;
+        private bool _updatesOffered;
+        private bool _catalogLoading = true;
+        private bool _essentialExpanded;
+        private bool _charsExpanded; // the Additional Characters fold inside the section
+        // Set while Populate rebuilds the list. Adding an item that is already
+        // ticked raises ItemCheck; a ticked series row answered that by queueing
+        // another Populate, which re-added it ticked, and so on for ever: the
+        // launcher hung as soon as the fold opened with a whole series installed.
+        private bool _populating;
+        private readonly HashSet<string> _toInstall = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private sealed class EssentialHeader { }
+        private sealed class EssentialCharsHeader { }
+        private sealed class EssentialRow { public EssentialMod Mod; }
+        // Additional Characters: the per-character catalog the game's menu also uses.
+        private CharacterCatalogFile _chars;
+        private List<CharacterCatalog.Record> _charRecs = new List<CharacterCatalog.Record>();
+        private readonly HashSet<string> _charInstall = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _charRemove  = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _charCatsOpen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private sealed class CharacterRow { public CatalogCharacter Char; }
+        private sealed class CharacterCategoryRow { public string Category; }
+        // Installed mods shown as their catalog row, so each is listed once.
+        private readonly Dictionary<ModEntry, EssentialMod> _bound = new Dictionary<ModEntry, EssentialMod>();
         private CheckBox  _chkLoose;
         private ToolTip   _btnTips;
         private FfmpegStatusRow _ffmpegRow;
 
-        public ModManagerForm(ConfigManager config, string gameRoot)
+        // Tooltips and the button dropdowns are not reachable by Loc.Apply (a
+        // ToolTip's text is not a control property, and these menus belong to no
+        // control), so they are kept here in English and re-translated on a switch.
+        private readonly List<KeyValuePair<Control, string>> _tipTexts = new List<KeyValuePair<Control, string>>();
+        private readonly List<ContextMenuStrip> _menus = new List<ContextMenuStrip>();
+
+        private Button[]  _toolColumn;
+        private Button[]  _toolRight;
+        private Control[] _toolFull;
+        private int       _toolBaseWidth;
+        private Size      _baseClientSize;
+
+        public ModManagerForm(ConfigManager config, string gameRoot, string gameLanguageCode = null)
         {
             _config   = config;
             _gameRoot = gameRoot;
+            _gameLang = gameLanguageCode;
             _mgr      = new ModManager(gameRoot, config);
 
             Text            = "Mod Manager";
@@ -54,7 +98,7 @@ namespace SilentHillPC_Launcher
 
             // Localize whatever Loc knows; anything it does not know keeps its
             // English text, so this is safe to run over the whole window.
-            Loc.Apply(this);
+            ApplyLanguage();
             Loc.Changed += OnLangChanged;
             FormClosed += (s2, e2) => Loc.Changed -= OnLangChanged;
         }
@@ -63,18 +107,82 @@ namespace SilentHillPC_Launcher
         {
             Shown -= OnShownInitialLoad;
             ExtractThenScan();
+            LoadCatalogAsync();
+        }
+
+        private async void LoadCatalogAsync()
+        {
+            EssentialCatalog cat = null;
+            CharacterCatalogFile chars = null;
+            try { cat = await EssentialMods.LoadAsync(_mgr.ModsDir, System.Threading.CancellationToken.None); }
+            catch { }
+            try { chars = await CharacterCatalog.LoadAsync(_mgr.ModsDir, System.Threading.CancellationToken.None); }
+            catch { }
+            if (IsDisposed) return;
+            _catalog = cat;
+            _chars = chars;
+            _catalogLoading = false;
+            // Open by default until something is installed, so a fresh install sees it.
+            _essentialExpanded = _mgr.Mods.Count == 0;
+            CommitOrderAndState();
+            Populate();
+            OfferEssentialUpdates();
+        }
+
+        /// <summary>Essential QoL mods whose catalog copy has changed since they were
+        /// installed: offer to download them again. The launcher already does this after
+        /// it installs a game build, and the game asks at its title screen; this is for
+        /// whoever opens the Mod Manager in between. Asked once per time the window is
+        /// opened, and only when something is out of date.</summary>
+        private void OfferEssentialUpdates()
+        {
+            if (_catalog == null || _updatesOffered) return;
+            _updatesOffered = true;
+
+            List<EssentialMod> stale;
+            try { stale = EssentialMods.StaleMods(_mgr, _catalog); }
+            catch { return; }
+            if (stale.Count == 0) return;
+
+            if (MessageBox.Show(this,
+                    Loc.T("A newer version of these Essential QoL mods is available:") + "\n\n  " +
+                    string.Join("\n  ", stale.Select(m => m.Name)) + "\n\n" +
+                    Loc.T("Download and install them now?"),
+                    Loc.T("Essential QoL Mods"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+
+            var updated  = new List<string>();
+            var failures = new List<string>();
+            try
+            {
+                // UpdateMods re-reads the library from the saved state, so whatever was
+                // ticked or reordered in the moment before the catalog arrived goes to disk first.
+                CommitOrderAndState();
+                _mgr.SaveState();
+                ProgressDialog.RunCancellable(this, Loc.T("Updating Essential QoL mods…"),
+                    (r, cancelled) =>
+                    {
+                        updated = EssentialMods.UpdateMods(_mgr, stale, _chkLoose.Checked, failures, r, cancelled);
+                    });
+            }
+            catch (Exception ex) { failures.Add(ex.Message); }
+            Populate();
+
+            if (updated.Count == 0 && failures.Count == 0) return;
+            string msg = updated.Count > 0
+                ? Loc.T("These Essential QoL mods were updated:") + "\n\n  " + string.Join("\n  ", updated)
+                : "";
+            if (failures.Count > 0)
+                msg += (msg.Length > 0 ? "\n\n" : "") + Loc.T("These could not be updated:") +
+                       "\n\n  " + string.Join("\n  ", failures);
+            MessageBox.Show(this, msg, Loc.T("Essential QoL Mods"), MessageBoxButtons.OK,
+                failures.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
         }
 
         /// <summary>Ask about any archive lying in the mod folders, unpack what was agreed to
         /// (cancellable), then re-index and repopulate.</summary>
         private void ExtractThenScan()
         {
-            // Names known before this pass, so the post-extraction DLL screen
-            // below only fires for mods that just appeared (closes the rar/7z
-            // hole: those archives can't be peeked at drop time, but once
-            // extracted their DLLs are ordinary files).
-            var known = new HashSet<string>(_mgr.Mods.Select(m => m.Name ?? ""));
-
             var pending = _mgr.PendingWork();
             if (pending.Count > 0)
             {
@@ -86,40 +194,11 @@ namespace SilentHillPC_Launcher
                 if (ask.Count > 0 && AskUnpack(ask)) todo.AddRange(ask);
 
                 if (todo.Count > 0)
-                    ProgressDialog.RunCancellable(this, "Unpacking archives…",
+                    ProgressDialog.RunCancellable(this, Loc.T("Unpacking archives…"),
                         (r, cancelled) => _mgr.Prepare(todo, r, cancelled));
             }
             _mgr.Scan();
-
-            foreach (var m in _mgr.Mods.ToList())
-            {
-                if (known.Contains(m.Name ?? "")) continue;
-                if (m.Type != ModType.Gameplay && m.Type != ModType.TotalConversion) continue;
-                if (string.IsNullOrEmpty(m.LibraryPath) || !Directory.Exists(m.LibraryPath)) continue;
-
-                var suspicious = PeImports.ScanModForSuspiciousDlls(m.LibraryPath);
-                if (suspicious.Count == 0) continue;
-
-                string extra = "This mod contains DLLs that do NOT look like edited game code " +
-                               "(edited maps only use the game and the C runtime):\n\n - " +
-                               string.Join("\n - ", suspicious.Take(5)) +
-                               (suspicious.Count > 5 ? "\n - ..." : "") +
-                               "\n\nOnly continue if you trust this mod completely. " +
-                               "Cancel removes it from the library.";
-                var choice = DllWarningDialog.Show(this, extra);
-                if (choice == DllWarningDialog.Result.Cancel)
-                {
-                    try { Directory.Delete(m.LibraryPath, true); } catch { }
-                    _mgr.Scan();
-                }
-                else if (choice == DllWarningDialog.Result.DontShowAgain)
-                {
-                    // The generic notice can be silenced; a NAMED suspicious-import
-                    // alarm intentionally cannot -- treat it as Continue.
-                    _mgr.DllWarningAck = true;
-                    _mgr.SaveState();
-                }
-            }
+            try { CharacterCatalog.DropMigratedPacks(_mgr); } catch { }
 
             Populate();
         }
@@ -136,17 +215,36 @@ namespace SilentHillPC_Launcher
         private bool AskUnpack(List<ModManager.PendingItem> items)
         {
             var lines = items.Take(8).Select(p => "    " + p.Name).ToList();
-            if (items.Count > lines.Count) lines.Add("    …and " + (items.Count - lines.Count) + " more");
+            if (items.Count > lines.Count) lines.Add("    " + Loc.F("... and {0} more", items.Count - lines.Count));
 
             return MessageBox.Show(this,
-                "Unpack " + items.Count + " archive(s) found in your mod folders?\n\n" +
+                Loc.F("Unpack {0} archive(s) found in your mod folders?", items.Count) + "\n\n" +
                 string.Join("\n", lines) +
-                "\n\nNo = leave them as they are; tick one later to unpack it.",
-                "Mod Manager", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                "\n\n" + Loc.T("No = leave them as they are; tick one later to unpack it."),
+                Loc.T("Mod Manager"), MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
 
-        private void OnLangChanged() { Loc.Apply(this); }
+        private void OnLangChanged()
+        {
+            ApplyLanguage();
+            CommitOrderAndState();
+            Populate();
+        }
+
+        private void ApplyLanguage()
+        {
+            Loc.Apply(this);
+            foreach (var kv in _tipTexts) _btnTips.SetToolTip(kv.Key, Loc.T(kv.Value));
+            foreach (var m in _menus) Loc.ApplyMenu(m.Items);
+            _ffmpegRow.RefreshStatus();
+            RefitToolColumn();
+        }
+
+        private void Tip(Control c, string english)
+        {
+            _tipTexts.Add(new KeyValuePair<Control, string>(c, english));
+        }
 
         private void BuildUi()
         {
@@ -155,8 +253,8 @@ namespace SilentHillPC_Launcher
                 AutoSize = false,
                 Location = new Point(12, 10),
                 Size     = new Size(576, 34),
-                Text     = "Drag mod folders or .zip / .rar archives here. Check to enable (Apply commits); " +
-                           "top of the list = highest priority (wins conflicts). Right-click for name/notes or delete."
+                Text     = "Drag mod folders or .zip / .rar archives here. Tick to enable, then Apply. " +
+                           "Higher in the list wins conflicts. Right-click to edit the name, author and description, or delete."
             };
             Controls.Add(help);
 
@@ -173,13 +271,16 @@ namespace SilentHillPC_Launcher
                 ShowItemToolTips = true,
                 HeaderStyle   = ColumnHeaderStyle.Nonclickable
             };
-            _list.Columns.Add("Mod", 176);
-            _list.Columns.Add("Type", 120);
-            _list.Columns.Add("State", 78);
-            _list.Columns.Add("Notes", 112);
+            _list.Columns.Add("Mod", 140);
+            _list.Columns.Add("Author", 82);
+            _list.Columns.Add("Type", 96);
+            _list.Columns.Add("State", 62);
+            _list.Columns.Add("Description", 140);
             _list.DragEnter += OnDragEnter;
             _list.DragDrop  += OnDragDrop;
             _list.MouseDown += OnListMouseDown;
+            _list.MouseClick += OnListMouseClick;
+            _list.MouseDoubleClick += OnListDoubleClick;
             _list.ItemCheck += OnItemCheck;
             Controls.Add(_list);
 
@@ -223,34 +324,29 @@ namespace SilentHillPC_Launcher
             omMenu.Items.Add("Item model (.TMD) — reshape…", null, (s, e) => ConverterActions.ImportTmd(this, _gameRoot));
             omMenu.Items.Add("Item model (.TMD) — replace…", null, (s, e) => ConverterActions.RebuildTmd(this, _gameRoot));
             var btnHelp = new Button { Text = "Help…",      Location = new Point(510, 514), Size = new Size(78, 28) };
-            _btnTips = new ToolTip();
-            _btnTips.SetToolTip(btnEx, "Unpack a Silent Hill .bin disc image into the loose asset tree.");
-            _btnTips.SetToolTip(btnTp, "Convert individual .TIM texture files to .png.");
-            _btnTips.SetToolTip(btnBp, "Recursively convert every .TIM under a folder to .png in place.");
-            _btnTips.SetToolTip(btnRef, "Reference: one correct image to paint over — every region shown through the palette " +
-                "the game really draws it with. Works for ANY texture (characters, world, weapons, items), one at a time or " +
-                "the whole disc in one pass.");
-            _btnTips.SetToolTip(btnReb, "Rebuild Textures: slice your edited reference image back into the per-row " +
-                "NAME.TIM.pNN.png files the game loads (gamedata/load/<FOLDER>/). No 16-colour-per-region limit — paint freely.");
-            _btnTips.SetToolTip(btnMo, "Model → OBJ: write a model out as a .obj you can open in Blender.\n\n" +
-                "Character (.ILM/.PLM): each 'o' object is ONE rigid animated body part — reshape its vertices freely, " +
-                "but do NOT rename, add or remove objects: that list is the rig, and changing it breaks the animation.\n\n" +
-                "Item model (.TMD): the pickup and inventory items (IT_00x banks, UNQ close-ups, the meat hook). " +
-                "A bank's items all sit on the origin and overlap — hide all but the one you are editing.");
-            _btnTips.SetToolTip(btnOm, "OBJ → Model: fold an edited .obj back into a game model.\n\n" +
-                "Character — high-poly: browse your model + the character to replace, tick the fixes (Help explains each).\n" +
-                "Character — simple: reshape an existing character within its vertex limit (patch / grow / replace).\n" +
-                "Item model (.TMD): patch an edited item back over the original, which supplies every non-geometry byte. " +
-                "Vertex counts and the face list must be unchanged.");
-            _btnTips.SetToolTip(btnVw, "Model Viewer: a 3D window for .ILM characters (with .ANM animation playback), " +
-                ".PLM props, .TMD items and edited .obj files — textured with their real in-game palettes. " +
-                "Open models from its File menu or drag & drop them onto it.");
-            _btnTips.SetToolTip(btnAu, "Audio: sound banks (browse a .VAB, play and export its sounds) and Voices (every XA " +
-                "voice line: play, export, replace with a file, or re-record from the microphone into gamedata\\load\\XA).\n\n" +
-                "Sound banks: browse a .VAB sound bank, play the sounds inside it, and export them " +
-                "as .wav or raw .vag. The banks live in SND/ inside an extracted disc. " +
-                "Open a bank from its File menu or drag & drop one onto it.");
-            _btnTips.SetToolTip(btnHelp, "How to make and install loose-file texture mods.");
+            _btnTips = new ToolTip { AutoPopDelay = 20000 };
+            Tip(btnEx, "Unpack a Silent Hill .bin disc image into loose files.");
+            Tip(btnTp, "Convert .TIM textures to .png.");
+            Tip(btnBp, "Convert every .TIM in a folder and its subfolders to .png.");
+            Tip(btnRef, "Build one paintable image per texture, showing every region in the palette the game " +
+                "really uses. One texture at a time, or the whole disc.");
+            Tip(btnReb, "Slice your edited reference image back into the NAME.TIM.pNN.png files the game loads. " +
+                "No 16-colour limit.");
+            Tip(btnMo, "Export a model as .obj for Blender.\n\n" +
+                "Character (.ILM/.PLM): each 'o' object is one animated body part. Reshape freely, but never " +
+                "rename, add or remove objects; that breaks the animation.\n" +
+                "Item model (.TMD): pickup and inventory items. A bank's items overlap at the origin, so hide " +
+                "all but the one you edit.");
+            Tip(btnOm, "Import an edited .obj back into a game model.\n\n" +
+                "Character — high-poly: replace a character with your own model (Help explains the options).\n" +
+                "Character — simple: reshape a character within its vertex limit.\n" +
+                "Item model — reshape: move an item's vertices; vertex and face counts must not change.\n" +
+                "Item model — replace: rebuild an item from any mesh, keeping the original's textures.");
+            Tip(btnVw, "3D viewer for .ILM characters (with .ANM animations), .PLM props, .TMD items and .obj files, " +
+                "in their in-game palettes. Open files from its File menu or drag them in.");
+            Tip(btnAu, "Sound banks: browse a .VAB, play its sounds and export them as .wav or .vag.\n" +
+                "Voices: play, export, replace or re-record any XA voice line (saved to gamedata\\load\\XA).");
+            Tip(btnHelp, "How to make and install loose-file texture mods.");
             btnEx.Click += (s, e) => OnExtractBin();
             btnTp.Click += (s, e) => OnConvertTim();
             btnBp.Click += (s, e) => OnBulkPng();
@@ -286,18 +382,14 @@ namespace SilentHillPC_Launcher
             ddsMenu.Items.Add("DDS → PNG…",           null, (s, e) => OnDdsDecode());
             ddsMenu.Items.Add("Convert folder → BC7…", null, (s, e) => OnDdsFolder());
             btnDds.Click += (s, e) => ddsMenu.Show(btnDds, new Point(0, btnDds.Height));
-            _btnTips.SetToolTip(btnDds,
-                "PNG ↔ BC7 .dds (via texconv). BC7 decodes about twice as fast as .png " +
-                "and keeps a real 8-bit alpha the cutout needs; a whole-texture " +
-                "replacement is also 4x cheaper in VRAM.\n\n" +
-                "PNG → BC7 DDS: convert one or more .png to .dds beside them.\n" +
-                "DDS → PNG: decode a .dds back to .png to inspect or edit.\n" +
-                "Convert folder → BC7: convert every .png under a folder (a whole pack) " +
-                "to .dds; offers to remove the source .png so the game uses the .dds. A " +
-                "DuckStation pack is classified first so its whole-texture entries keep " +
-                "a mip chain and its region entries are written single-level.\n\n" +
-                "Works for loose overrides and every kind of DuckStation pack entry; the " +
-                "GPU must support BC7 (any card since ~2010).");
+            Tip(btnDds,
+                "Convert between PNG and BC7 .dds (via texconv). BC7 loads about twice as fast as .png " +
+                "and keeps full alpha.\n\n" +
+                "PNG → BC7 DDS: convert .png files to .dds beside them.\n" +
+                "DDS → PNG: decode a .dds back to .png.\n" +
+                "Convert folder → BC7: convert a whole pack, optionally removing the source .png files.\n\n" +
+                "Needs a GPU with BC7 support (any card since ~2010).");
+            _menus.AddRange(new[] { moMenu, omMenu, refMenu, auMenu, ddsMenu });
             Controls.Add(btnDds);
 
             _chkLoose = new CheckBox
@@ -327,11 +419,28 @@ namespace SilentHillPC_Launcher
             AcceptButton = btnApply;
             CancelButton = btnClose;
 
-            FitToolColumn(
-                new[] { btnUp, btnDn, btnRe, btnOp, btnEx, btnVw, btnAu, btnTp, btnBp,
-                        btnRef, btnReb, btnMo, btnOm, btnDds, btnHelp },
-                new[] { btnApply, btnClose },
-                new Control[] { help, _ffmpegRow });
+            _toolColumn = new[] { btnUp, btnDn, btnRe, btnOp, btnEx, btnVw, btnAu, btnTp, btnBp,
+                                  btnRef, btnReb, btnMo, btnOm, btnDds, btnHelp };
+            _toolRight  = new[] { btnApply, btnClose };
+            _toolFull   = new Control[] { help, _ffmpegRow };
+            _toolBaseWidth  = btnUp.Width;
+            _baseClientSize = ClientSize;
+        }
+
+        /// <summary>Put the tool column back to its designed width, then fit it to the
+        /// current language's labels — a switch to a shorter language shrinks it again.</summary>
+        private void RefitToolColumn()
+        {
+            if (_toolColumn == null) return;
+            int delta = _toolColumn[0].Width - _toolBaseWidth;
+            if (delta != 0)
+            {
+                foreach (Button b in _toolColumn) b.Width -= delta;
+                foreach (Button b in _toolRight) b.Left -= delta;
+                foreach (Control c in _toolFull) c.Width -= delta;
+                ClientSize = _baseClientSize;
+            }
+            FitToolColumn(_toolColumn, _toolRight, _toolFull);
         }
 
         /// <summary>Size the right-hand tool column to its widest LABEL and grow the form
@@ -367,7 +476,7 @@ namespace SilentHillPC_Launcher
         private ContextMenuStrip BuildContextMenu()
         {
             var menu = new ContextMenuStrip();
-            menu.Items.Add("Edit name && notes…", null, (s, e) => EditSelected());
+            menu.Items.Add("Edit name, author && description…", null, (s, e) => EditSelected());
             menu.Items.Add("Open containing folder", null, (s, e) =>
             {
                 var m = SelectedMod();
@@ -386,33 +495,294 @@ namespace SilentHillPC_Launcher
 
         private void Populate()
         {
+            _populating = true;
+            try { PopulateRows(); }
+            finally { _populating = false; }
+        }
+
+        private void PopulateRows()
+        {
             _list.BeginUpdate();
             _list.Items.Clear();
+            BindEssentials();
+            AddEssentialRows();
             foreach (var m in _mgr.Mods)
             {
+                if (_bound.ContainsKey(m)) continue;
                 var item = new ListViewItem(m.Label) { Checked = m.Enabled, Tag = m };
-                item.SubItems.Add(m.TypeLabel);
-                item.SubItems.Add(m.StateLabel);
+                item.SubItems.Add(m.Author ?? "");
+                item.SubItems.Add(Loc.T(m.TypeLabel));
+                item.SubItems.Add(Loc.T(m.StateLabel));
                 item.SubItems.Add(m.Description ?? "");
                 if (!string.IsNullOrEmpty(m.Description)) item.ToolTipText = m.Description;
                 if (m.Type == ModType.Unknown) item.ForeColor = Color.Gray;
                 _list.Items.Add(item);
             }
-            _list.EndUpdate();
             if (_mgr.Mods.Count == 0)
             {
-                var hint = new ListViewItem("(no mods yet — drag folders/.zip/.rar here or click Open Folder)");
-                hint.SubItems.Add(""); hint.SubItems.Add(""); hint.SubItems.Add("");
+                var hint = new ListViewItem(Loc.T("(no mods yet — drag folders/.zip/.rar here or click Open Folder)"));
+                hint.SubItems.Add(""); hint.SubItems.Add(""); hint.SubItems.Add(""); hint.SubItems.Add("");
                 hint.ForeColor = Color.Gray;
                 _list.Items.Add(hint);
             }
+            _list.EndUpdate();
+        }
+
+        /// <summary>Pair each catalog mod with the installed mod it became, if any. Without
+        /// a catalog (offline and never fetched) nothing pairs and every mod stays in the
+        /// ordinary list.</summary>
+        private void BindEssentials()
+        {
+            _bound.Clear();
+            if (_catalog == null) return;
+            foreach (var em in _catalog.Mods)
+            {
+                if (em.IsCharacter) continue;
+                var inst = EssentialMods.FindInstalled(em, _mgr.Mods, _bound.Keys);
+                if (inst != null) _bound[inst] = em;
+            }
+        }
+
+        private string EssentialLabel(ModEntry m, EssentialMod em)
+        {
+            return (em.IsCharacter ? "        " : "    ") +
+                   (string.IsNullOrEmpty(m.DisplayName) ? em.Name : m.DisplayName);
+        }
+
+        /// <summary>The Essential QoL Mods section: a header row, then one row per catalog
+        /// mod. An installed one IS its mod's entry (tick to enable, right-click to edit or
+        /// delete) and is not listed again below; folding the section only hides the ones
+        /// not installed yet. Ticking one of those downloads and installs it on Apply.</summary>
+        private void AddEssentialRows()
+        {
+            bool any = _catalog != null && _catalog.Mods.Count > 0;
+            if (!_catalogLoading && !any) return;
+
+            string title = Loc.T("Essential QoL Mods");
+            if (_catalogLoading) title += " " + Loc.T("(loading…)");
+            var head = new ListViewItem((any && _essentialExpanded ? "▼ " : "▶ ") + title) { Tag = new EssentialHeader() };
+            head.SubItems.Add(""); head.SubItems.Add(""); head.SubItems.Add(""); head.SubItems.Add("");
+            head.Font = new Font(_list.Font, FontStyle.Bold);
+            head.ToolTipText = Loc.T("Click to show or hide. Tick a mod and press Apply to download and install it.");
+            _list.Items.Add(head);
+            if (!any) return;
+
+            foreach (var em in _catalog.Mods)
+                if (!em.IsCharacter) AddEssentialRow(em, "    ", _essentialExpanded);
+
+            AddCharacterRows();
+        }
+
+        /// <summary>Additional Characters, the same list the game's Character Select
+        /// downloads from: one fold per series, one tickable row per character.
+        /// Ticked = installed (or will be on Apply); unticking an installed one
+        /// removes it on Apply.</summary>
+        private void AddCharacterRows()
+        {
+            if (!_essentialExpanded || _chars == null || _chars.Characters.Count == 0) return;
+            _charRecs = CharacterCatalog.ReadRecords(_mgr.GameRoot);
+            var all = _chars.Characters;
+            int installed = all.Count(c => CharacterCatalog.IsInstalled(_mgr.GameRoot, c, _charRecs));
+            var sub = new ListViewItem("    " + (_charsExpanded ? "▼ " : "▶ ") + Loc.T("Additional Characters"))
+            {
+                Tag = new EssentialCharsHeader(),
+                ToolTipText = Loc.T("Click to show or hide. Tick the characters you want and press Apply.")
+            };
+            sub.SubItems.Add("");
+            sub.SubItems.Add("");
+            sub.SubItems.Add(_charInstall.Count + _charRemove.Count > 0
+                ? Loc.F("{0} to install, {1} to remove", _charInstall.Count, _charRemove.Count)
+                : Loc.F("{0} of {1} installed", installed, all.Count));
+            sub.SubItems.Add(Loc.T("Playable characters. Pick them in Character Select (PC Options or the quick menu). These take priority over a mod's or a pack's character with the same file name: untick a character here to use the one from a pack instead."));
+            sub.Font = new Font(_list.Font, FontStyle.Bold);
+            _list.Items.Add(sub);
+            if (!_charsExpanded) return;
+
+            var cats = all.Select(c => c.Category).Distinct(StringComparer.OrdinalIgnoreCase)
+                          .OrderBy(c => string.Equals(c, "Other", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                          .ThenBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var cat in cats)
+            {
+                var members = all.Where(c => string.Equals(c.Category, cat, StringComparison.OrdinalIgnoreCase))
+                                 .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList();
+                bool open = _charCatsOpen.Contains(cat);
+                int have = members.Count(c => CharWillBeInstalled(c));
+                var crow = new ListViewItem("        " + (open ? "▼ " : "▶ ") + cat)
+                {
+                    Tag = new CharacterCategoryRow { Category = cat },
+                    Checked = have == members.Count,
+                    ToolTipText = Loc.T("Tick to install the whole series, untick to remove it. Click the name to show or hide its characters.")
+                };
+                crow.SubItems.Add("");
+                crow.SubItems.Add("");
+                crow.SubItems.Add(Loc.F("{0} of {1}", have, members.Count));
+                crow.SubItems.Add("");
+                _list.Items.Add(crow);
+                if (!open) continue;
+                foreach (var c in members)
+                {
+                    bool inst = CharacterCatalog.IsInstalled(_mgr.GameRoot, c, _charRecs);
+                    var row = new ListViewItem("            " + c.Name)
+                    {
+                        Tag = new CharacterRow { Char = c },
+                        Checked = CharWillBeInstalled(c)
+                    };
+                    row.SubItems.Add(c.Author ?? "");
+                    row.SubItems.Add(Loc.F("Download ({0} MB)", Math.Max(1, (c.Size + 524288) / 1048576)));
+                    row.SubItems.Add(inst ? (CharacterCatalog.NeedsUpdate(c, _charRecs) ? Loc.T("Update available") : Loc.T("Installed"))
+                                          : Loc.T("Not installed"));
+                    row.SubItems.Add("v" + (c.Version ?? "1"));
+                    _list.Items.Add(row);
+                }
+            }
+        }
+
+        private bool CharWillBeInstalled(CatalogCharacter c)
+        {
+            if (_charInstall.Contains(c.Id)) return true;
+            if (_charRemove.Contains(c.Id)) return false;
+            return CharacterCatalog.IsInstalled(_mgr.GameRoot, c, _charRecs);
+        }
+
+        private void SetCharWanted(CatalogCharacter c, bool want)
+        {
+            bool inst = CharacterCatalog.IsInstalled(_mgr.GameRoot, c, _charRecs);
+            _charInstall.Remove(c.Id);
+            _charRemove.Remove(c.Id);
+            if (want && (!inst || CharacterCatalog.NeedsUpdate(c, _charRecs))) _charInstall.Add(c.Id);
+            else if (!want && inst) _charRemove.Add(c.Id);
+        }
+
+        /// <summary>Download the ticked characters and remove the unticked ones, before
+        /// Apply deploys. False if cancelled or a download failed.</summary>
+        private bool ApplyCharacterChanges()
+        {
+            if (_chars == null || _charInstall.Count + _charRemove.Count == 0) return true;
+            var remove = _chars.Characters.Where(c => _charRemove.Contains(c.Id)).ToList();
+            var install = _chars.Characters.Where(c => _charInstall.Contains(c.Id)).ToList();
+            foreach (var c in remove) CharacterCatalog.Remove(_mgr.GameRoot, c);
+            _charRemove.Clear();
+            bool finished = true;
+            if (install.Count > 0)
+            {
+                try
+                {
+                    finished = ProgressDialog.RunCancellable(this, Loc.T("Downloading characters…"), (r, cancelled) =>
+                    {
+                        foreach (var c in install)
+                        {
+                            if (cancelled()) return;
+                            if (CharacterCatalog.Install(_mgr.GameRoot, c, r, cancelled)) _charInstall.Remove(c.Id);
+                        }
+                    });
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, Loc.F("Failed to download characters:\n\n{0}", ex.Message), Loc.T("Mod Manager"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    finished = false;
+                }
+            }
+            Populate();
+            return finished;
+        }
+
+        /// <summary>One catalog mod: its installed entry when there is one (always shown),
+        /// else a download row when its fold is open.</summary>
+        private void AddEssentialRow(EssentialMod em, string indent, bool showUninstalled)
+        {
+            var inst = _bound.FirstOrDefault(kv => kv.Value == em).Key;
+            if (inst != null)
+            {
+                var item = new ListViewItem(EssentialLabel(inst, em))
+                {
+                    Tag = inst, Checked = inst.Enabled, ToolTipText = em.Description ?? ""
+                };
+                item.SubItems.Add(string.IsNullOrEmpty(inst.Author) ? em.Author ?? "" : inst.Author);
+                item.SubItems.Add(Loc.T(inst.TypeLabel));
+                item.SubItems.Add(Loc.T(inst.StateLabel));
+                item.SubItems.Add(string.IsNullOrEmpty(inst.Description) ? em.Description ?? "" : inst.Description);
+                _list.Items.Add(item);
+                return;
+            }
+            if (!showUninstalled) return;
+            var row = new ListViewItem(indent + em.Name)
+            {
+                Tag = new EssentialRow { Mod = em },
+                Checked = _toInstall.Contains(em.Id),
+                ToolTipText = em.Description ?? ""
+            };
+            row.SubItems.Add(em.Author ?? "");
+            row.SubItems.Add(Loc.F("Download ({0} MB)", Math.Max(1, (em.Size + 524288) / 1048576)));
+            row.SubItems.Add(Loc.T("Not installed"));
+            row.SubItems.Add(em.Description ?? "");
+            _list.Items.Add(row);
+        }
+
+        private void OnListMouseClick(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            var hit = _list.HitTest(e.Location);
+            if (hit.Item == null) return;
+            if (_catalog == null || _catalog.Mods.Count == 0) return;
+            var catRow = hit.Item.Tag as CharacterCategoryRow;
+            if (hit.Item.Tag is EssentialHeader)           _essentialExpanded = !_essentialExpanded;
+            else if (hit.Item.Tag is EssentialCharsHeader) _charsExpanded = !_charsExpanded;
+            else if (catRow != null && hit.Location != ListViewHitTestLocations.StateImage)
+            {
+                if (!_charCatsOpen.Remove(catRow.Category)) _charCatsOpen.Add(catRow.Category);
+            }
+            else return;
+            CommitOrderAndState();
+            Populate();
+        }
+
+        /// <summary>Double-clicking a catalog row shows its details in full.</summary>
+        private void OnListDoubleClick(object sender, MouseEventArgs e)
+        {
+            var hit = _list.HitTest(e.Location);
+            if (hit.Item == null) return;
+            var row = hit.Item.Tag as EssentialRow;
+            var mod = hit.Item.Tag as ModEntry;
+            EssentialMod em;
+            if (row != null) em = row.Mod;
+            else if (mod == null || !_bound.TryGetValue(mod, out em)) return;
+            MessageBox.Show(this,
+                em.Name + "\n\n" + Loc.F("Author: {0}", em.Author) + "\n\n" + (em.Description ?? "") + "\n\n" +
+                (row == null ? Loc.T("Installed")
+                             : Loc.F("Download ({0} MB)", Math.Max(1, (em.Size + 524288) / 1048576))),
+                Loc.T("Essential QoL Mods"), MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         /// <summary>Block toggling the placeholder hint row (no backing mod).</summary>
         private void OnItemCheck(object sender, ItemCheckEventArgs e)
         {
+            if (_populating) return;
+            var tag = _list.Items[e.Index].Tag;
+            var crow = tag as CharacterRow;
+            if (crow != null)
+            {
+                SetCharWanted(crow.Char, e.NewValue == CheckState.Checked);
+                return;
+            }
+            var ccat = tag as CharacterCategoryRow;
+            if (ccat != null && _chars != null)
+            {
+                bool want = e.NewValue == CheckState.Checked;
+                foreach (var c in _chars.Characters.Where(c => string.Equals(c.Category, ccat.Category, StringComparison.OrdinalIgnoreCase)))
+                    SetCharWanted(c, want);
+                BeginInvoke(new Action(Populate));
+                return;
+            }
+            var row = tag as EssentialRow;
+            if (row != null)
+            {
+                if (e.NewValue == CheckState.Checked) _toInstall.Add(row.Mod.Id);
+                else _toInstall.Remove(row.Mod.Id);
+                return;
+            }
             if (e.NewValue != CheckState.Checked) return;
-            if (!(_list.Items[e.Index].Tag is ModEntry)) e.NewValue = CheckState.Unchecked;
+            if (!(tag is ModEntry)) e.NewValue = CheckState.Unchecked;
         }
 
         private ModEntry SelectedMod()
@@ -434,7 +804,9 @@ namespace SilentHillPC_Launcher
             int i = _list.SelectedIndices[0];
             int j = i + delta;
             if (j < 0 || j >= _list.Items.Count) return;
-            if (!(_list.Items[i].Tag is ModEntry) || !(_list.Items[j].Tag is ModEntry)) return;
+            var a = _list.Items[i].Tag as ModEntry;
+            var b = _list.Items[j].Tag as ModEntry;
+            if (a == null || b == null || _bound.ContainsKey(a) != _bound.ContainsKey(b)) return;
 
             var item = _list.Items[i];
             _list.Items.RemoveAt(i);
@@ -460,6 +832,25 @@ namespace SilentHillPC_Launcher
         }
 
         /// <summary>Persist the current UI state, then extract/re-index the library from disk.</summary>
+        /// <summary>"USA" / "PAL" / "JAP" for the disc the game will mount, or null
+        /// when that cannot be told: the configured image, else the only supported
+        /// one in gamedata.</summary>
+        private string SelectedDiscRegion()
+        {
+            try
+            {
+                var discs = DiscProbe.Scan(Path.Combine(_gameRoot, "gamedata"));
+                string want = _config.Get("disc_image", "").Trim();
+                DiscProbe.Disc d = null;
+                if (want.Length > 0)
+                    d = discs.FirstOrDefault(x => string.Equals(x.FileName, want, StringComparison.OrdinalIgnoreCase));
+                if (d == null && discs.Count(x => x.Supported) == 1)
+                    d = discs.First(x => x.Supported);
+                return d == null ? null : d.Region;
+            }
+            catch { return null; }
+        }
+
         private void Rescan()
         {
             CommitOrderAndState();
@@ -478,8 +869,10 @@ namespace SilentHillPC_Launcher
                 var it = _list.SelectedItems.Count > 0 ? _list.SelectedItems[0] : null;
                 if (it != null)
                 {
-                    it.Text = m.Label;
-                    it.SubItems[3].Text = m.Description ?? "";
+                    EssentialMod em;
+                    it.Text = _bound.TryGetValue(m, out em) ? EssentialLabel(m, em) : m.Label;
+                    it.SubItems[1].Text = m.Author ?? "";
+                    it.SubItems[4].Text = m.Description ?? "";
                     it.ToolTipText = m.Description ?? "";
                 }
             }
@@ -491,11 +884,11 @@ namespace SilentHillPC_Launcher
             if (m == null) return;
 
             string where = m.Source == ModSource.TextureMods
-                ? "This permanently deletes it from gamedata\\texturemods."
-                : "This permanently deletes it from the mods folder (it stays deployed until you Apply).";
+                ? Loc.T("This permanently deletes it from gamedata\\texturemods.")
+                : Loc.T("This permanently deletes it from the mods folder (it stays deployed until you Apply).");
             if (MessageBox.Show(this,
-                    "Delete \"" + m.Label + "\"?\n\n" + where,
-                    "Delete Mod", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
+                    Loc.F("Delete \"{0}\"?", m.Label) + "\n\n" + where,
+                    Loc.T("Delete Mod"), MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
                 return;
 
             CommitOrderAndState();
@@ -510,29 +903,34 @@ namespace SilentHillPC_Launcher
         {
             using (var dlg = new Form())
             {
-                dlg.Text            = "Edit Mod";
-                dlg.ClientSize      = new Size(380, 230);
+                dlg.Text            = Loc.T("Edit Mod");
+                dlg.ClientSize      = new Size(380, 278);
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.StartPosition   = FormStartPosition.CenterParent;
                 dlg.MaximizeBox     = false;
                 dlg.MinimizeBox     = false;
 
-                dlg.Controls.Add(new Label { Text = "Folder: " + m.Name, Location = new Point(12, 10),
+                dlg.Controls.Add(new Label { Text = Loc.F("Folder: {0}", m.Name), Location = new Point(12, 10),
                                              AutoSize = true, ForeColor = Color.Gray });
-                dlg.Controls.Add(new Label { Text = "Display name:", Location = new Point(12, 36), AutoSize = true });
+                dlg.Controls.Add(new Label { Text = Loc.T("Display name:"), Location = new Point(12, 36), AutoSize = true });
                 var txtName = new TextBox { Location = new Point(12, 54), Size = new Size(356, 22),
                                             Text = m.DisplayName ?? "" };
                 dlg.Controls.Add(txtName);
 
-                dlg.Controls.Add(new Label { Text = "Notes / description:", Location = new Point(12, 84), AutoSize = true });
-                var txtDesc = new TextBox { Location = new Point(12, 102), Size = new Size(356, 78),
+                dlg.Controls.Add(new Label { Text = Loc.T("Author:"), Location = new Point(12, 84), AutoSize = true });
+                var txtAuthor = new TextBox { Location = new Point(12, 102), Size = new Size(356, 22),
+                                              Text = m.Author ?? "" };
+                dlg.Controls.Add(txtAuthor);
+
+                dlg.Controls.Add(new Label { Text = Loc.T("Description:"), Location = new Point(12, 132), AutoSize = true });
+                var txtDesc = new TextBox { Location = new Point(12, 150), Size = new Size(356, 78),
                                             Multiline = true, ScrollBars = ScrollBars.Vertical,
                                             Text = m.Description ?? "" };
                 dlg.Controls.Add(txtDesc);
 
-                var ok     = new Button { Text = "OK",     Location = new Point(196, 192), Size = new Size(80, 28),
+                var ok     = new Button { Text = Loc.T("OK"),     Location = new Point(196, 240), Size = new Size(80, 28),
                                           DialogResult = DialogResult.OK };
-                var cancel = new Button { Text = "Cancel", Location = new Point(288, 192), Size = new Size(80, 28),
+                var cancel = new Button { Text = Loc.T("Cancel"), Location = new Point(288, 240), Size = new Size(80, 28),
                                           DialogResult = DialogResult.Cancel };
                 dlg.Controls.Add(ok);
                 dlg.Controls.Add(cancel);
@@ -541,6 +939,7 @@ namespace SilentHillPC_Launcher
 
                 if (dlg.ShowDialog(this) != DialogResult.OK) return false;
                 m.DisplayName = txtName.Text.Trim();
+                m.Author      = txtAuthor.Text.Trim();
                 m.Description = txtDesc.Text.Trim();
                 return true;
             }
@@ -563,65 +962,19 @@ namespace SilentHillPC_Launcher
                            Path.GetExtension(p).Equals(".bin", StringComparison.OrdinalIgnoreCase)).ToList();
             foreach (var bin in bins)
             {
-                if (MessageBox.Show(this, "Extract \"" + Path.GetFileName(bin) + "\"?",
-                        "Extract BIN", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                if (MessageBox.Show(this, Loc.F("Extract \"{0}\"?", Path.GetFileName(bin)),
+                        Loc.T("Extract BIN"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                     RunExtract(bin);
             }
 
             var others = paths.Where(p => !bins.Contains(p)).ToArray();
             if (others.Length == 0) return;
 
-            // DLL mods execute code; get explicit consent before they enter the library.
-            bool anyDllMod = others.Any(p =>
-            {
-                var t = ModManager.DetectDroppedType(p);
-                return t == ModType.Gameplay || t == ModType.TotalConversion;
-            });
-            if (anyDllMod)
-            {
-                // Import screening (PeImports mirrors the game's fingerprint):
-                // a DLL that doesn't look like edited game code gets NAMED in
-                // the dialog, and that stronger warning shows even after
-                // "Don't show me again" -- it is a different, targeted alarm.
-                var suspicious = new List<string>();
-                foreach (var mp in others)
-                {
-                    var t = ModManager.DetectDroppedType(mp);
-                    if (t != ModType.Gameplay && t != ModType.TotalConversion) continue;
-                    string mext = Path.GetExtension(mp).ToLowerInvariant();
-                    if (mext == ".rar" || mext == ".7z")
-                        suspicious.Add(Path.GetFileName(mp) + " (archive can't be pre-screened; its DLLs are checked by the game at load)");
-                    else
-                        suspicious.AddRange(PeImports.ScanModForSuspiciousDlls(mp));
-                }
-
-                string extra = null;
-                if (suspicious.Count > 0)
-                {
-                    extra = "This mod contains DLLs that do NOT look like edited game code " +
-                            "(edited maps only use the game and the C runtime):\n\n - " +
-                            string.Join("\n - ", suspicious.Take(5)) +
-                            (suspicious.Count > 5 ? "\n - ..." : "") +
-                            "\n\nOnly continue if you trust this mod completely.";
-                }
-
-                if (extra != null || !_mgr.DllWarningAck)
-                {
-                    var choice = DllWarningDialog.Show(this, extra);
-                    if (choice == DllWarningDialog.Result.Cancel) return;
-                    if (choice == DllWarningDialog.Result.DontShowAgain)
-                    {
-                        _mgr.DllWarningAck = true;
-                        _mgr.SaveState();
-                    }
-                }
-            }
-
             CommitOrderAndState();
             _mgr.SaveState();
 
             int imported = 0;
-            ProgressDialog.RunCancellable(this, "Importing mods…", (r, cancelled) =>
+            ProgressDialog.RunCancellable(this, Loc.T("Importing mods…"), (r, cancelled) =>
             {
                 foreach (var p in others)
                 {
@@ -633,8 +986,8 @@ namespace SilentHillPC_Launcher
             ExtractThenScan(); // asks before unpacking anything we just copied in
 
             if (imported == 0)
-                MessageBox.Show(this, "Nothing added. Drop a disc .bin to extract, or mod folders / .zip / .rar archives.",
-                    "Mod Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, Loc.T("Nothing added. Drop a disc .bin to extract, or mod folders / .zip / .rar archives."),
+                    Loc.T("Mod Manager"), MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         // --- asset extraction / TIM conversion --------------------------------
@@ -645,8 +998,8 @@ namespace SilentHillPC_Launcher
             string gamedata = Path.Combine(_gameRoot, "gamedata");
             using (var ofd = new OpenFileDialog())
             {
-                ofd.Title = "Select a Silent Hill disc image";
-                ofd.Filter = "Disc image (*.bin)|*.bin|All files (*.*)|*.*";
+                ofd.Title = Loc.T("Select a Silent Hill disc image");
+                ofd.Filter = Loc.T("Disc image") + " (*.bin)|*.bin|" + Loc.T("All files") + " (*.*)|*.*";
                 if (Directory.Exists(gamedata)) ofd.InitialDirectory = gamedata;
                 if (ofd.ShowDialog(this) != DialogResult.OK) return;
                 RunExtract(ofd.FileName);
@@ -660,110 +1013,126 @@ namespace SilentHillPC_Launcher
             bool convertPng;
             bool deleteTim;
             bool buildRefs;
-            if (!PromptExtractOptions(binPath, out outDir, out convertPng, out deleteTim, out buildRefs)) return;
+            bool refsInSub;
+            if (!PromptExtractOptions(binPath, out outDir, out convertPng, out deleteTim, out buildRefs, out refsInSub)) return;
 
             try { Directory.CreateDirectory(outDir); }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Cannot create the output folder:\n\n" + ex.Message,
-                    "Extract BIN", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, Loc.F("Cannot create the output folder:\n\n{0}", ex.Message),
+                    Loc.T("Extract BIN"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
             BinExtractor.ExtractResult res = null;
             try
             {
-                ProgressDialog.RunCancellable(this, "Extracting " + Path.GetFileName(binPath) + "…",
-                    (r, cancelled) => { res = BinExtractor.Extract(binPath, outDir, convertPng, deleteTim, r, cancelled); });
+                ProgressDialog.RunCancellable(this, Loc.F("Extracting {0}…", Path.GetFileName(binPath)),
+                    // The composites are built FROM the .TIMs, so a delete has to wait
+                    // until they are done (DeleteConvertedTims below).
+                    (r, cancelled) => { res = BinExtractor.Extract(binPath, outDir, convertPng, deleteTim && !buildRefs, r, cancelled); });
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Extraction failed:\n\n" + ex.Message,
-                    "Extract BIN", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, Loc.F("Extraction failed:\n\n{0}", ex.Message),
+                    Loc.T("Extract BIN"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
             if (res == null || !res.Ok)
             {
-                MessageBox.Show(this, "Extraction failed:\n\n" + (res != null ? res.Error : "unknown error"),
-                    "Extract BIN", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, Loc.F("Extraction failed:\n\n{0}", res != null ? res.Error : Loc.T("unknown error")),
+                    Loc.T("Extract BIN"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
             if (res.Cancelled)
             {
                 MessageBox.Show(this,
-                    "Cancelled after " + res.Files + " file(s). They are complete and were left in:\n" + outDir,
-                    "Extract BIN", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Loc.F("Cancelled after {0} file(s). They are complete and were left in:\n{1}", res.Files, outDir),
+                    Loc.T("Extract BIN"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
             ClutComposer.ComposeAllResult refRes = null;
+            // In the subfolder the tree mirrors the disc, so its BG, CHARA... folders copy
+            // straight into gamedata/load; beside the textures is the long-standing layout.
+            string refDir = refsInSub ? Path.Combine(outDir, CompositeSubfolder) : null;
             if (buildRefs)
             {
                 try
                 {
                     string tree = outDir;
-                    ProgressDialog.RunCancellable(this, "Building reference composites…", (r, cancelled) =>
+                    string dst = refDir;
+                    ProgressDialog.RunCancellable(this, Loc.T("Building reference composites…"), (r, cancelled) =>
                     {
-                        var idx = ClutComposer.EnsureIndex(tree, (i, n, m) => r(i, n, "Indexing " + m));
-                        refRes = ClutComposer.ComposeAll(idx, null, (i, n, m) => r(i, n, m), cancelled);
+                        var idx = ClutComposer.EnsureIndex(tree, (i, n, m) => r(i, n, Loc.F("Indexing {0}", m)));
+                        refRes = ClutComposer.ComposeAll(idx, dst, (i, n, m) => r(i, n, m), cancelled);
                     });
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show(this, "Extraction finished, but building reference composites failed:\n\n" + ex.Message,
-                        "Extract BIN", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, Loc.F("Extraction finished, but building reference composites failed:\n\n{0}", ex.Message),
+                        Loc.T("Extract BIN"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
+                if (deleteTim) res.TexturesDeleted = DeleteConvertedTims(outDir);
             }
 
-            string msg = "Extracted " + res.Files + " files";
-            if (!string.IsNullOrEmpty(res.ReleaseId)) msg += " from " + res.ReleaseId;
-            msg += ".\n";
+            string msg = (string.IsNullOrEmpty(res.ReleaseId)
+                ? Loc.F("Extracted {0} files.", res.Files)
+                : Loc.F("Extracted {0} files from {1}.", res.Files, res.ReleaseId)) + "\n";
             if (convertPng)
             {
-                msg += "Converted " + res.Textures + " textures to PNG.\n";
-                if (deleteTim) msg += "Deleted " + res.TexturesDeleted + " original .TIM file(s).\n";
+                msg += Loc.F("Converted {0} textures to PNG.", res.Textures) + "\n";
+                if (deleteTim) msg += Loc.F("Deleted {0} original .TIM file(s).", res.TexturesDeleted) + "\n";
             }
             if (buildRefs && refRes != null)
-                msg += "Built " + (refRes.Made + refRes.Flat) + " reference composite(s).\n";
-            msg += "\nOutput folder:\n" + outDir;
+            {
+                msg += (refDir != null
+                    ? Loc.F("{0} reference image(s) in:\n{1}", refRes.Made + refRes.Flat, refDir)
+                    : Loc.F("Built {0} reference composite(s).", refRes.Made + refRes.Flat)) + "\n";
+                msg += InstallableNote() + "\n";
+            }
+            msg += "\n" + Loc.T("Output folder:") + "\n" + outDir;
             if (res.Warnings.Count > 0)
-                msg += "\n\nWarnings (" + res.Warnings.Count + "):\n - " +
+                msg += "\n\n" + Loc.F("Warnings ({0}):", res.Warnings.Count) + "\n - " +
                        string.Join("\n - ", res.Warnings.Take(8)) +
                        (res.Warnings.Count > 8 ? "\n - …" : "");
 
-            MessageBox.Show(this, msg, "Extract BIN", MessageBoxButtons.OK,
+            MessageBox.Show(this, msg, Loc.T("Extract BIN"), MessageBoxButtons.OK,
                 res.Warnings.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
         }
 
         /// <summary>Modal: choose where to extract + whether to also dump textures as PNG.</summary>
-        private bool PromptExtractOptions(string binPath, out string outDir, out bool convertPng, out bool deleteTim, out bool buildRefs)
+        private const string CompositeSubfolder = "composites";
+
+        private bool PromptExtractOptions(string binPath, out string outDir, out bool convertPng, out bool deleteTim,
+                                          out bool buildRefs, out bool refsInSub)
         {
-            outDir = null; convertPng = false; deleteTim = false; buildRefs = false;
+            outDir = null; convertPng = false; deleteTim = false; buildRefs = false; refsInSub = false;
             string defaultOut = Path.Combine(
                 Path.GetDirectoryName(binPath) ?? _gameRoot,
                 Path.GetFileNameWithoutExtension(binPath) + "_extracted");
 
             using (var dlg = new Form())
             {
-                dlg.Text            = "Extract Disc Image";
-                dlg.ClientSize      = new Size(460, 200);
+                dlg.Text            = Loc.T("Extract Disc Image");
+                dlg.ClientSize      = new Size(460, 250);
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.StartPosition   = FormStartPosition.CenterParent;
                 dlg.MaximizeBox     = false;
                 dlg.MinimizeBox     = false;
 
-                dlg.Controls.Add(new Label { Text = "Source: " + Path.GetFileName(binPath),
+                dlg.Controls.Add(new Label { Text = Loc.F("Source: {0}", Path.GetFileName(binPath)),
                                              Location = new Point(12, 12), AutoSize = true, ForeColor = Color.Gray });
-                dlg.Controls.Add(new Label { Text = "Extract to:", Location = new Point(12, 42), AutoSize = true });
+                dlg.Controls.Add(new Label { Text = Loc.T("Extract to:"), Location = new Point(12, 42), AutoSize = true });
                 var txtOut = new TextBox { Location = new Point(12, 60), Size = new Size(346, 22), Text = defaultOut };
-                var btnBrowse = new Button { Text = "Browse…", Location = new Point(364, 59), Size = new Size(84, 24) };
+                var btnBrowse = new Button { Text = Loc.T("Browse…"), Location = new Point(364, 59), Size = new Size(84, 24) };
                 btnBrowse.Click += (s, e) =>
                 {
                     using (var fbd = new FolderBrowserDialog())
                     {
-                        fbd.Description = "Choose the folder to extract into";
+                        fbd.Description = Loc.T("Choose the folder to extract into");
                         if (Directory.Exists(txtOut.Text)) fbd.SelectedPath = txtOut.Text;
                         if (fbd.ShowDialog(dlg) == DialogResult.OK)
                             txtOut.Text = Path.Combine(fbd.SelectedPath, Path.GetFileNameWithoutExtension(binPath) + "_extracted");
@@ -772,22 +1141,48 @@ namespace SilentHillPC_Launcher
                 dlg.Controls.Add(txtOut);
                 dlg.Controls.Add(btnBrowse);
 
-                var chk = new CheckBox { Text = "Convert textures (TIM) to PNG", Location = new Point(12, 96), AutoSize = true };
-                var chkDel = new CheckBox { Text = "Delete original TIM?", Location = new Point(250, 96), AutoSize = true, Enabled = false };
+                var chk = new CheckBox { Text = Loc.T("Convert textures (TIM) to PNG"), Location = new Point(12, 96), AutoSize = true };
+                var chkDel = new CheckBox { Text = Loc.T("Delete original TIM?"), Location = new Point(250, 96), AutoSize = true, Enabled = false };
                 // "Delete original" only makes sense when converting; keep it gated + reset.
                 chk.CheckedChanged += (s, e) =>
                 {
                     chkDel.Enabled = chk.Checked;
                     if (!chk.Checked) chkDel.Checked = false;
                 };
-                var chkRef = new CheckBox { Text = "Build reference composites (one paintable image per texture)",
+                var chkRef = new CheckBox { Text = Loc.T("Build reference composites (one paintable image per texture)"),
                                            Location = new Point(12, 122), AutoSize = true };
+                var chkSub = new CheckBox { Text = Loc.F("Put composites in a subfolder ({0})", CompositeSubfolder),
+                                           Location = new Point(30, 146), AutoSize = true, Enabled = false };
+                var chkCut = new CheckBox { Text = Loc.T("Also cut each texture into its separate pictures"),
+                                           Location = new Point(30, 170), AutoSize = true, Enabled = false };
+                chkRef.CheckedChanged += (s, e) =>
+                {
+                    chkSub.Enabled = chkRef.Checked;
+                    chkCut.Enabled = chkRef.Checked;
+                    if (!chkRef.Checked) { chkSub.Checked = false; chkCut.Checked = false; }
+                };
                 dlg.Controls.Add(chk);
                 dlg.Controls.Add(chkDel);
                 dlg.Controls.Add(chkRef);
+                dlg.Controls.Add(chkSub);
+                dlg.Controls.Add(chkCut);
 
-                var ok     = new Button { Text = "Extract", Location = new Point(276, 160), Size = new Size(84, 28), DialogResult = DialogResult.OK };
-                var cancel = new Button { Text = "Cancel",  Location = new Point(364, 160), Size = new Size(84, 28), DialogResult = DialogResult.Cancel };
+                var ok     = new Button { Text = Loc.T("Extract"), Location = new Point(276, 210), Size = new Size(84, 28), DialogResult = DialogResult.OK };
+                var cancel = new Button { Text = Loc.T("Cancel"),  Location = new Point(364, 210), Size = new Size(84, 28), DialogResult = DialogResult.Cancel };
+                // The delete box shares a row with the convert box; push it right if
+                // the translated convert label reaches it, and widen the dialog to fit.
+                chkDel.Left = Math.Max(chkDel.Left, 12 + chk.PreferredSize.Width + 16);
+                int wantW = Math.Max(Math.Max(Math.Max(chkDel.Left + chkDel.PreferredSize.Width,
+                                                       12 + chkRef.PreferredSize.Width),
+                                              Math.Max(chkSub.Left + chkSub.PreferredSize.Width,
+                                                       chkCut.Left + chkCut.PreferredSize.Width)) + 12,
+                                     dlg.ClientSize.Width);
+                if (wantW > dlg.ClientSize.Width)
+                {
+                    int grow = wantW - dlg.ClientSize.Width;
+                    dlg.ClientSize = new Size(wantW, dlg.ClientSize.Height);
+                    txtOut.Width += grow; btnBrowse.Left += grow; ok.Left += grow; cancel.Left += grow;
+                }
                 dlg.Controls.Add(ok);
                 dlg.Controls.Add(cancel);
                 dlg.AcceptButton = ok;
@@ -798,6 +1193,8 @@ namespace SilentHillPC_Launcher
                 convertPng = chk.Checked;
                 deleteTim = chk.Checked && chkDel.Checked;
                 buildRefs = chkRef.Checked;
+                refsInSub = chkRef.Checked && chkSub.Checked;
+                ClutComposer.CutPieces = chkRef.Checked && chkCut.Checked;
                 return !string.IsNullOrEmpty(outDir);
             }
         }
@@ -807,8 +1204,8 @@ namespace SilentHillPC_Launcher
         {
             using (var ofd = new OpenFileDialog())
             {
-                ofd.Title = "Select TIM texture(s) to convert";
-                ofd.Filter = "TIM textures (*.tim)|*.tim|All files (*.*)|*.*";
+                ofd.Title = Loc.T("Select TIM texture(s) to convert");
+                ofd.Filter = Loc.T("TIM textures") + " (*.tim)|*.tim|" + Loc.T("All files") + " (*.*)|*.*";
                 ofd.Multiselect = true;
                 string gamedata = Path.Combine(_gameRoot, "gamedata");
                 if (Directory.Exists(gamedata)) ofd.InitialDirectory = gamedata;
@@ -824,10 +1221,10 @@ namespace SilentHillPC_Launcher
                     else failures.Add(Path.GetFileName(tim) + ": " + err);
                 }
 
-                string msg = "Converted " + ok + " of " + ofd.FileNames.Length + " file(s) to "
-                             + pngs + " PNG(s).\n(Multi-palette textures emit one PNG per palette row, "
-                             + "e.g. DOB.TIM.p00.png … — edit the row for the body region you want.)";
-                if (failures.Count > 0) msg += "\n\nFailed:\n - " + string.Join("\n - ", failures.Take(8));
+                string msg = Loc.F("Converted {0} of {1} file(s) to {2} PNG(s).", ok, ofd.FileNames.Length, pngs) + "\n" +
+                             Loc.T("(Multi-palette textures emit one PNG per palette row, e.g. DOB.TIM.p00.png … " +
+                                   "— edit the row for the body region you want.)");
+                if (failures.Count > 0) msg += "\n\n" + Loc.T("Failed:") + "\n - " + string.Join("\n - ", failures.Take(8));
                 MessageBox.Show(this, msg, "TIM → PNG", MessageBoxButtons.OK,
                     failures.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
             }
@@ -837,9 +1234,9 @@ namespace SilentHillPC_Launcher
         {
             if (DdsConverter.IsAvailable()) return true;
             MessageBox.Show(this,
-                "texconv.exe isn't available, so BC7 .dds conversion can't run.\n\n" +
-                "It ships embedded in the launcher; if this build was made without it, put " +
-                "texconv.exe (Microsoft DirectXTex) next to the launcher or on your PATH.",
+                Loc.T("texconv.exe isn't available, so BC7 .dds conversion can't run.\n\n" +
+                      "It ships embedded in the launcher; if this build was made without it, put " +
+                      "texconv.exe (Microsoft DirectXTex) next to the launcher or on your PATH."),
                 "DDS", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
@@ -850,8 +1247,8 @@ namespace SilentHillPC_Launcher
             if (!DdsReady()) return;
             using (var ofd = new OpenFileDialog())
             {
-                ofd.Title = "Select PNG texture(s) to convert to BC7 .dds";
-                ofd.Filter = "PNG images (*.png)|*.png|All files (*.*)|*.*";
+                ofd.Title = Loc.T("Select PNG texture(s) to convert to BC7 .dds");
+                ofd.Filter = Loc.T("PNG images") + " (*.png)|*.png|" + Loc.T("All files") + " (*.*)|*.*";
                 ofd.Multiselect = true;
                 string gamedata = Path.Combine(_gameRoot, "gamedata");
                 if (Directory.Exists(gamedata)) ofd.InitialDirectory = gamedata;
@@ -866,8 +1263,8 @@ namespace SilentHillPC_Launcher
                     else failures.Add(err);
                 }
 
-                string msg = "Encoded " + ok + " of " + ofd.FileNames.Length + " file(s) to BC7 .dds.";
-                if (failures.Count > 0) msg += "\n\nFailed:\n - " + string.Join("\n - ", failures.Take(6));
+                string msg = Loc.F("Encoded {0} of {1} file(s) to BC7 .dds.", ok, ofd.FileNames.Length);
+                if (failures.Count > 0) msg += "\n\n" + Loc.T("Failed:") + "\n - " + string.Join("\n - ", failures.Take(6));
                 MessageBox.Show(this, msg, "PNG → BC7 DDS", MessageBoxButtons.OK,
                     failures.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
             }
@@ -879,8 +1276,8 @@ namespace SilentHillPC_Launcher
             if (!DdsReady()) return;
             using (var ofd = new OpenFileDialog())
             {
-                ofd.Title = "Select .dds texture(s) to decode to PNG";
-                ofd.Filter = "DDS textures (*.dds)|*.dds|All files (*.*)|*.*";
+                ofd.Title = Loc.T("Select .dds texture(s) to decode to PNG");
+                ofd.Filter = Loc.T("DDS textures") + " (*.dds)|*.dds|" + Loc.T("All files") + " (*.*)|*.*";
                 ofd.Multiselect = true;
                 string gamedata = Path.Combine(_gameRoot, "gamedata");
                 if (Directory.Exists(gamedata)) ofd.InitialDirectory = gamedata;
@@ -895,8 +1292,8 @@ namespace SilentHillPC_Launcher
                     else failures.Add(err);
                 }
 
-                string msg = "Decoded " + ok + " of " + ofd.FileNames.Length + " file(s) to PNG.";
-                if (failures.Count > 0) msg += "\n\nFailed:\n - " + string.Join("\n - ", failures.Take(6));
+                string msg = Loc.F("Decoded {0} of {1} file(s) to PNG.", ok, ofd.FileNames.Length);
+                if (failures.Count > 0) msg += "\n\n" + Loc.T("Failed:") + "\n - " + string.Join("\n - ", failures.Take(6));
                 MessageBox.Show(this, msg, "DDS → PNG", MessageBoxButtons.OK,
                     failures.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
             }
@@ -917,7 +1314,7 @@ namespace SilentHillPC_Launcher
             string folder;
             using (var fbd = new FolderBrowserDialog())
             {
-                fbd.Description = "Choose a folder — every .png under it is converted to BC7 .dds";
+                fbd.Description = Loc.T("Choose a folder — every .png under it is converted to BC7 .dds");
                 string gamedata = Path.Combine(_gameRoot, "gamedata");
                 if (Directory.Exists(gamedata)) fbd.SelectedPath = gamedata;
                 if (fbd.ShowDialog(this) != DialogResult.OK) return;
@@ -927,7 +1324,7 @@ namespace SilentHillPC_Launcher
             DdsConverter.PackAnalysis pack = null;
             try
             {
-                ProgressDialog.Run(this, "Checking the folder…",
+                ProgressDialog.Run(this, Loc.T("Checking the folder…"),
                     r => { pack = DdsConverter.AnalyzePack(folder); });
             }
             catch { pack = null; }
@@ -940,31 +1337,30 @@ namespace SilentHillPC_Launcher
             if (pack != null && pack.Total > 0 && pack.Pngs == 0)
             {
                 MessageBox.Show(this,
-                    "Nothing to convert — all " + pack.Total.ToString("N0") +
-                    " files here are already .dds.\n\n" +
-                    "To start over, delete this folder and re-extract the pack from its archive.",
-                    "Convert folder → BC7", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Loc.F("Nothing to convert — all {0} files here are already .dds.\n\n" +
+                          "To start over, delete this folder and re-extract the pack from its archive.",
+                          pack.Total.ToString("N0")),
+                    Loc.T("Convert folder → BC7"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
             if (pack != null && pack.SubRect > 0)
             {
                 string head =
-                    "Texture pack: " + pack.Pngs.ToString("N0") + " .png to convert" +
                     (pack.Total > pack.Pngs
-                        ? " (" + (pack.Total - pack.Pngs).ToString("N0") + " already .dds)"
-                        : "") + ".\n\n" +
-                    "BC7 .dds loads about twice as fast as .png and uses ~30% less disk. " +
-                    "Memory use is unchanged.\n\n";
+                        ? Loc.F("Texture pack: {0} .png to convert ({1} already .dds).",
+                                pack.Pngs.ToString("N0"), (pack.Total - pack.Pngs).ToString("N0"))
+                        : Loc.F("Texture pack: {0} .png to convert.", pack.Pngs.ToString("N0"))) + "\n\n" +
+                    Loc.T("BC7 .dds loads about twice as fast as .png and uses ~30% less disk. " +
+                          "Memory use is unchanged.") + "\n\n";
 
                 if (pack.WholeCoverPngs.Count > 0)
                 {
                     var choice = MessageBox.Show(this, head +
-                        "Yes    = convert all of it (recommended)\n" +
-                        "No     = convert only the " + pack.WholeCoverPngs.Count.ToString("N0") +
-                        " whole-texture files\n" +
-                        "Cancel = do nothing",
-                        "Convert folder → BC7", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Information,
+                        Loc.F("Yes = convert all of it (recommended)\n" +
+                              "No = convert only the {0} whole-texture files\n" +
+                              "Cancel = do nothing", pack.WholeCoverPngs.Count.ToString("N0")),
+                        Loc.T("Convert folder → BC7"), MessageBoxButtons.YesNoCancel, MessageBoxIcon.Information,
                         MessageBoxDefaultButton.Button1);
                     if (choice == DialogResult.Cancel) return;
                     wholeOnly = choice == DialogResult.No;
@@ -972,8 +1368,8 @@ namespace SilentHillPC_Launcher
                 else
                 {
                     var choice = MessageBox.Show(this, head +
-                        "Convert all of it?",
-                        "Convert folder → BC7", MessageBoxButtons.YesNo, MessageBoxIcon.Information,
+                        Loc.T("Convert all of it?"),
+                        Loc.T("Convert folder → BC7"), MessageBoxButtons.YesNo, MessageBoxIcon.Information,
                         MessageBoxDefaultButton.Button1);
                     if (choice != DialogResult.Yes) return;
                 }
@@ -981,14 +1377,14 @@ namespace SilentHillPC_Launcher
 
             var del = MessageBox.Show(this,
                 (wholeOnly
-                    ? "Converting only the " + pack.WholeCoverPngs.Count.ToString("N0") +
-                      " whole-texture files; the rest are left alone.\n\n"
+                    ? Loc.F("Converting only the {0} whole-texture files; the rest are left alone.",
+                            pack.WholeCoverPngs.Count.ToString("N0")) + "\n\n"
                     : "") +
-                "Delete each source .png after it converts?\n\n" +
-                "No  = keep both. The game prefers the .dds, so the .png just takes space.\n" +
-                "Yes = keep only the .dds. Sources go to the Recycle Bin, except on very\n" +
-                "        long paths (common in packs) where deletion is permanent.",
-                "Convert folder → BC7", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question,
+                Loc.T("Delete each source .png after it converts?\n\n" +
+                      "No = keep both. The game prefers the .dds, so the .png just takes space.\n" +
+                      "Yes = keep only the .dds. Sources go to the Recycle Bin, except on very " +
+                      "long paths (common in packs) where deletion is permanent."),
+                Loc.T("Convert folder → BC7"), MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button2);
             if (del == DialogResult.Cancel) return;
             bool deleteSource = del == DialogResult.Yes;
@@ -1003,36 +1399,36 @@ namespace SilentHillPC_Launcher
                 // skipped region .png is not in the list at all. Those entries take
                 // the compressed upload path, so they need the full mip chain.
                 if (wholeOnly)
-                    finished = ProgressDialog.RunCancellable(this, "Encoding whole textures to BC7…",
+                    finished = ProgressDialog.RunCancellable(this, Loc.T("Encoding whole textures to BC7…"),
                         (r, cancelled) => DdsConverter.EncodeFiles(pack.WholeCoverPngs, deleteSource, true, r, cancelled,
                                                       out converted, out failed, out firstError));
                 else
-                    finished = ProgressDialog.RunCancellable(this, "Encoding textures to BC7…",
+                    finished = ProgressDialog.RunCancellable(this, Loc.T("Encoding textures to BC7…"),
                         (r, cancelled) => DdsConverter.EncodeFolder(folder, deleteSource,
                                                       pack != null ? pack.WholeCoverPngs : null, r, cancelled,
                                                       out converted, out failed, out firstError));
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Conversion failed:\n\n" + ex.Message,
-                    "Convert folder → BC7", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, Loc.F("Conversion failed:\n\n{0}", ex.Message),
+                    Loc.T("Convert folder → BC7"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
             if (!finished)
             {
                 MessageBox.Show(this,
-                    "Cancelled after " + converted + " texture(s). The rest are untouched — run it again to finish.",
-                    "Convert folder → BC7", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Loc.F("Cancelled after {0} texture(s). The rest are untouched — run it again to finish.", converted),
+                    Loc.T("Convert folder → BC7"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
-            string msg = "Encoded " + converted + " texture(s) to BC7 .dds.";
+            string msg = Loc.F("Encoded {0} texture(s) to BC7 .dds.", converted);
             if (wholeOnly)
-                msg += "\nLeft " + pack.SubRect.ToString("N0") + " region file(s) untouched.";
-            if (failed > 0) msg += "\n" + failed + " failed.";
-            if (firstError != null) msg += "\n\nFirst error:\n" + firstError;
-            MessageBox.Show(this, msg, "Convert folder → BC7", MessageBoxButtons.OK,
+                msg += "\n" + Loc.F("Left {0} region file(s) untouched.", pack.SubRect.ToString("N0"));
+            if (failed > 0) msg += "\n" + Loc.F("{0} failed.", failed);
+            if (firstError != null) msg += "\n\n" + Loc.T("First error:") + "\n" + firstError;
+            MessageBox.Show(this, msg, Loc.T("Convert folder → BC7"), MessageBoxButtons.OK,
                 failed > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
         }
 
@@ -1042,7 +1438,7 @@ namespace SilentHillPC_Launcher
             string folder;
             using (var fbd = new FolderBrowserDialog())
             {
-                fbd.Description = "Choose a folder — every .TIM under it is converted to .png";
+                fbd.Description = Loc.T("Choose a folder — every .TIM under it is converted to .png");
                 string gamedata = Path.Combine(_gameRoot, "gamedata");
                 if (Directory.Exists(gamedata)) fbd.SelectedPath = gamedata;
                 if (fbd.ShowDialog(this) != DialogResult.OK) return;
@@ -1050,40 +1446,40 @@ namespace SilentHillPC_Launcher
             }
 
             var del = MessageBox.Show(this,
-                "Delete each original .TIM after it is converted?\n\n" +
-                "Yes = convert then delete the .TIM (keep only the .png)\n" +
-                "No  = keep both the .TIM and the new .png",
-                "Bulk → PNG", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                Loc.T("Delete each original .TIM after it is converted?\n\n" +
+                      "Yes = convert then delete the .TIM (keep only the .png)\n" +
+                      "No = keep both the .TIM and the new .png"),
+                Loc.T("Bulk → PNG"), MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
             if (del == DialogResult.Cancel) return;
             bool deleteOriginals = del == DialogResult.Yes;
 
             TimConverter.BulkResult res = null;
             try
             {
-                ProgressDialog.RunCancellable(this, "Converting textures…",
+                ProgressDialog.RunCancellable(this, Loc.T("Converting textures…"),
                     (r, cancelled) => { res = TimConverter.BulkConvert(folder, deleteOriginals, r, cancelled); });
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Conversion failed:\n\n" + ex.Message,
-                    "Bulk → PNG", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, Loc.F("Conversion failed:\n\n{0}", ex.Message),
+                    Loc.T("Bulk → PNG"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
             if (res != null && res.Cancelled)
             {
                 MessageBox.Show(this,
-                    "Cancelled after " + res.Converted + " file(s). The rest are untouched — run it again to finish.",
-                    "Bulk → PNG", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Loc.F("Cancelled after {0} file(s). The rest are untouched — run it again to finish.", res.Converted),
+                    Loc.T("Bulk → PNG"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
-            string msg = "Converted " + res.Converted + " TIM file(s) to PNG.";
-            if (deleteOriginals) msg += "\nDeleted " + res.Deleted + " original .TIM file(s).";
+            string msg = Loc.F("Converted {0} TIM file(s) to PNG.", res.Converted);
+            if (deleteOriginals) msg += "\n" + Loc.F("Deleted {0} original .TIM file(s).", res.Deleted);
             if (res.Failed > 0)
-                msg += "\n\nFailed (" + res.Failed + "):\n - " + string.Join("\n - ", res.Failures.Take(8)) +
+                msg += "\n\n" + Loc.F("Failed ({0}):", res.Failed) + "\n - " + string.Join("\n - ", res.Failures.Take(8)) +
                        (res.Failures.Count > 8 ? "\n - …" : "");
-            MessageBox.Show(this, msg, "Bulk → PNG", MessageBoxButtons.OK,
+            MessageBox.Show(this, msg, Loc.T("Bulk → PNG"), MessageBoxButtons.OK,
                 res.Failed > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
         }
 
@@ -1105,8 +1501,9 @@ namespace SilentHillPC_Launcher
             string target;
             using (var ofd = new OpenFileDialog())
             {
-                ofd.Title = "Select a texture (.TIM) or a model (.ILM / .PLM / .IPD)";
-                ofd.Filter = "Textures and models (*.tim;*.ilm;*.plm;*.ipd)|*.tim;*.ilm;*.plm;*.ipd|All files (*.*)|*.*";
+                ofd.Title = Loc.T("Select a texture (.TIM) or a model (.ILM / .PLM / .IPD)");
+                ofd.Filter = Loc.T("Textures and models") + " (*.tim;*.ilm;*.plm;*.ipd)|*.tim;*.ilm;*.plm;*.ipd|" +
+                             Loc.T("All files") + " (*.*)|*.*";
                 string gamedata = Path.Combine(_gameRoot, "gamedata");
                 if (Directory.Exists(gamedata)) ofd.InitialDirectory = gamedata;
                 if (ofd.ShowDialog(this) != DialogResult.OK) return;
@@ -1118,9 +1515,9 @@ namespace SilentHillPC_Launcher
             string err = null;
             try
             {
-                ProgressDialog.Run(this, "Reading the texture…", r =>
+                ProgressDialog.Run(this, Loc.T("Reading the texture…"), r =>
                 {
-                    var idx = ClutComposer.EnsureIndex(root, (i, n, m) => r(i, n, "Indexing " + m));
+                    var idx = ClutComposer.EnsureIndex(root, (i, n, m) => r(i, n, Loc.F("Indexing {0}", m)));
                     targets = ClutComposer.ResolveTargets(target, idx, null, out err);
                 });
             }
@@ -1128,8 +1525,8 @@ namespace SilentHillPC_Launcher
 
             if (targets == null || targets.Count == 0)
             {
-                MessageBox.Show(this, "Could not build the reference:\n\n" + (err ?? "unknown error"),
-                    "Reference", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, Loc.F("Could not build the reference:\n\n{0}", err ?? Loc.T("unknown error")),
+                    Loc.T("Reference"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
@@ -1143,8 +1540,8 @@ namespace SilentHillPC_Launcher
             string outPng;
             using (var sfd = new SaveFileDialog())
             {
-                sfd.Title = "Save reference image";
-                sfd.Filter = "PNG image (*.png)|*.png";
+                sfd.Title = Loc.T("Save reference image");
+                sfd.Filter = Loc.T("PNG image") + " (*.png)|*.png";
                 sfd.InitialDirectory = Path.GetDirectoryName(target);
                 sfd.FileName = Path.GetFileNameWithoutExtension(t.TimPath) + "_reference.png";
                 if (sfd.ShowDialog(this) != DialogResult.OK) return;
@@ -1154,27 +1551,32 @@ namespace SilentHillPC_Launcher
             ClutComposer.ComposeResult res = null;
             try
             {
-                ProgressDialog.Run(this, "Building reference…", r => { res = ClutComposer.ComposeTarget(t, outPng); });
+                ProgressDialog.Run(this, Loc.T("Building reference…"), r => { res = ClutComposer.ComposeTarget(t, outPng); });
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Could not build the reference:\n\n" + ex.Message,
-                    "Reference", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, Loc.F("Could not build the reference:\n\n{0}", ex.Message),
+                    Loc.T("Reference"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
             string what = t.IsFlat
-                ? string.Format("{0} — {1}x{2}, flat 2D texture (no model draws it, so this is its plain decode).",
-                                Path.GetFileName(outPng), res.Width, res.Height)
-                : string.Format("{0} — {1}x{2}, {3} palette row(s), {4:F0}% of the sheet covered, {5:F0}% shared.",
-                                Path.GetFileName(outPng), res.Width, res.Height, res.Rows.Count,
-                                res.CoveragePct, res.SharedPct);
+                ? Loc.F("{0} — {1}x{2}, flat 2D texture (no model draws it, so this is its plain decode).",
+                        Path.GetFileName(outPng), res.Width, res.Height)
+                : Loc.F("{0} — {1}x{2}, {3} palette row(s), {4:F0}% of the sheet covered, {5:F0}% shared.",
+                        Path.GetFileName(outPng), res.Width, res.Height, res.Rows.Count,
+                        res.CoveragePct, res.SharedPct);
             if (res.TooShared)
-                what += string.Format("\n\nWARNING: {0:F0}% of it is drawn through MORE THAN ONE palette and a " +
-                                      "composite can show only one. Edit the per-row {1}.pNN.png set instead.",
-                                      res.SharedPct, Path.GetFileName(t.TimPath));
-            if (MessageBox.Show(this, what + "\n\nPaint over it, then \"Rebuild…\".  Open it now?",
-                    "Reference", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                what += "\n\n" + Loc.F("WARNING: {0:F0}% of it is drawn through MORE THAN ONE palette and a " +
+                                        "composite can show only one. Edit the per-row {1}.pNN.png set instead.",
+                                        res.SharedPct, Path.GetFileName(t.TimPath));
+            else if (res.Kind != "flat-multirow")
+                what += "\n\n" + Loc.F("Or skip \"Rebuild…\": install your edit directly as {0}_reference.png (or BC7 " +
+                                        "{0}_reference.dds), at any upscale, in the texture's folder under gamedata\\load. " +
+                                        "One image covers every palette of the texture.",
+                                        Path.GetFileNameWithoutExtension(t.TimPath));
+            if (MessageBox.Show(this, what + "\n\n" + Loc.F("Paint over it, then \"{0}\". Open it now?", Loc.T("Rebuild…")),
+                    Loc.T("Reference"), MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
             {
                 try { System.Diagnostics.Process.Start(outPng); } catch { }
             }
@@ -1186,8 +1588,8 @@ namespace SilentHillPC_Launcher
             string outDir;
             using (var fbd = new FolderBrowserDialog())
             {
-                fbd.Description = Path.GetFileName(source) + " uses " + targets.Count +
-                                  " textures — folder for the reference images";
+                fbd.Description = Loc.F("{0} uses {1} textures — folder for the reference images",
+                                        Path.GetFileName(source), targets.Count);
                 fbd.SelectedPath = Path.GetDirectoryName(source);
                 if (fbd.ShowDialog(this) != DialogResult.OK) return;
                 outDir = fbd.SelectedPath;
@@ -1197,7 +1599,7 @@ namespace SilentHillPC_Launcher
             var failures = new List<string>();
             try
             {
-                ProgressDialog.RunCancellable(this, "Building references…", (r, cancelled) =>
+                ProgressDialog.RunCancellable(this, Loc.T("Building references…"), (r, cancelled) =>
                 {
                     for (int i = 0; i < targets.Count; i++)
                     {
@@ -1216,17 +1618,17 @@ namespace SilentHillPC_Launcher
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Could not build the references:\n\n" + ex.Message,
-                    "Reference", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, Loc.F("Could not build the references:\n\n{0}", ex.Message),
+                    Loc.T("Reference"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
-            string msg = made + " reference image(s) written to:\n" + outDir;
+            string msg = Loc.F("{0} reference image(s) written to:\n{1}", made, outDir);
             if (tooShared > 0)
-                msg += string.Format("\n{0} of them are over {1:F0}% shared — for those, edit the per-row " +
-                                     "pNN.png set, not the composite.", tooShared, ClutComposer.SharedWarnPct);
-            if (failures.Count > 0) msg += "\n\nFailed:\n - " + string.Join("\n - ", failures.Take(6));
-            if (MessageBox.Show(this, msg + "\n\nOpen the folder?", "Reference",
+                msg += "\n" + Loc.F("{0} of them are over {1:F0}% shared — for those, edit the per-row " +
+                                    "pNN.png set, not the composite.", tooShared, ClutComposer.SharedWarnPct);
+            if (failures.Count > 0) msg += "\n\n" + Loc.T("Failed:") + "\n - " + string.Join("\n - ", failures.Take(6));
+            if (MessageBox.Show(this, msg + "\n\n" + Loc.T("Open the folder?"), Loc.T("Reference"),
                     MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
             {
                 try { System.Diagnostics.Process.Start(outDir); } catch { }
@@ -1240,38 +1642,40 @@ namespace SilentHillPC_Launcher
             string tree;
             using (var fbd = new FolderBrowserDialog())
             {
-                fbd.Description = "Extracted disc folder (the one holding BG, CHARA, TIM…)";
+                fbd.Description = Loc.T("Extracted disc folder (the one holding BG, CHARA, TIM…)");
                 string gamedata = Path.Combine(_gameRoot, "gamedata");
                 if (Directory.Exists(gamedata)) fbd.SelectedPath = gamedata;
                 if (fbd.ShowDialog(this) != DialogResult.OK) return;
                 tree = fbd.SelectedPath;
             }
-            string outDir = tree.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "_reference";
+            string outDir = ReferenceTreeFor(tree);
 
             ClutComposer.ComposeAllResult res = null;
             try
             {
-                ProgressDialog.RunCancellable(this, "Building reference images…", (r, cancelled) =>
+                ProgressDialog.RunCancellable(this, Loc.T("Building reference images…"), (r, cancelled) =>
                 {
-                    var idx = ClutComposer.EnsureIndex(tree, (i, n, m) => r(i, n, "Indexing " + m));
+                    var idx = ClutComposer.EnsureIndex(tree, (i, n, m) => r(i, n, Loc.F("Indexing {0}", m)));
                     res = ClutComposer.ComposeAll(idx, outDir, (i, n, m) => r(i, n, m), cancelled);
                 });
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Could not build the references:\n\n" + ex.Message,
-                    "Reference", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, Loc.F("Could not build the references:\n\n{0}", ex.Message),
+                    Loc.T("Reference"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
             if (res == null) return;
 
-            string msg = string.Format("{0} reference image(s){1} in:\n{2}",
-                res.Made + res.Flat, res.Cancelled ? ", cancelled early" : "", outDir);
-            if (res.Failed > 0) msg += "\n" + res.Failed + " texture(s) could not be composed.";
+            string msg = res.Cancelled
+                ? Loc.F("{0} reference image(s), cancelled early, in:\n{1}", res.Made + res.Flat, outDir)
+                : Loc.F("{0} reference image(s) in:\n{1}", res.Made + res.Flat, outDir);
+            if (res.Failed > 0) msg += "\n" + Loc.F("{0} texture(s) could not be composed.", res.Failed);
             if (res.TooShared > 0)
-                msg += string.Format("\n{0} sheet(s) are over {1:F0}% shared — for those, edit the per-row " +
-                                     "pNN.png set, not the composite.", res.TooShared, ClutComposer.SharedWarnPct);
-            if (MessageBox.Show(this, msg + "\n\nOpen the folder?", "Reference",
+                msg += "\n" + Loc.F("{0} sheet(s) are over {1:F0}% shared — for those, edit the per-row " +
+                                    "pNN.png set, not the composite.", res.TooShared, ClutComposer.SharedWarnPct);
+            msg += "\n\n" + InstallableNote();
+            if (MessageBox.Show(this, msg + "\n\n" + Loc.T("Open the folder?"), Loc.T("Reference"),
                     MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
             {
                 try { System.Diagnostics.Process.Start(outDir); } catch { }
@@ -1285,8 +1689,8 @@ namespace SilentHillPC_Launcher
             string edited;
             using (var ofd = new OpenFileDialog())
             {
-                ofd.Title = "Select your edited reference image (.png)";
-                ofd.Filter = "PNG image (*.png)|*.png|All files (*.*)|*.*";
+                ofd.Title = Loc.T("Select your edited reference image (.png)");
+                ofd.Filter = Loc.T("PNG image") + " (*.png)|*.png|" + Loc.T("All files") + " (*.*)|*.*";
                 string gamedata = Path.Combine(_gameRoot, "gamedata");
                 if (Directory.Exists(gamedata)) ofd.InitialDirectory = gamedata;
                 if (ofd.ShowDialog(this) != DialogResult.OK) return;
@@ -1296,8 +1700,9 @@ namespace SilentHillPC_Launcher
             string source = GuessSourceFor(edited);
             using (var ofd = new OpenFileDialog())
             {
-                ofd.Title = "Select the texture (.TIM) or model this image came from";
-                ofd.Filter = "Textures and models (*.tim;*.ilm;*.plm;*.ipd)|*.tim;*.ilm;*.plm;*.ipd|All files (*.*)|*.*";
+                ofd.Title = Loc.T("Select the texture (.TIM) or model this image came from");
+                ofd.Filter = Loc.T("Textures and models") + " (*.tim;*.ilm;*.plm;*.ipd)|*.tim;*.ilm;*.plm;*.ipd|" +
+                             Loc.T("All files") + " (*.*)|*.*";
                 if (source != null) { ofd.InitialDirectory = Path.GetDirectoryName(source); ofd.FileName = Path.GetFileName(source); }
                 else ofd.InitialDirectory = Path.GetDirectoryName(edited);
                 if (ofd.ShowDialog(this) != DialogResult.OK) return;
@@ -1307,7 +1712,7 @@ namespace SilentHillPC_Launcher
             string outDir;
             using (var fbd = new FolderBrowserDialog())
             {
-                fbd.Description = "Output folder for the per-row PNGs (usually gamedata/load/CHARA)";
+                fbd.Description = Loc.T("Output folder for the per-row PNGs (usually gamedata/load/CHARA)");
                 string load = Path.Combine(_gameRoot, "gamedata", "load");
                 if (Directory.Exists(load)) fbd.SelectedPath = load;
                 else if (Directory.Exists(Path.Combine(_gameRoot, "gamedata")))
@@ -1320,35 +1725,35 @@ namespace SilentHillPC_Launcher
             ClutComposer.SplitResult res = null;
             try
             {
-                ProgressDialog.Run(this, "Rebuilding textures…", r =>
+                ProgressDialog.Run(this, Loc.T("Rebuilding textures…"), r =>
                 {
-                    var idx = ClutComposer.EnsureIndex(TreeRootFor(src), (i, n, m) => r(i, n, "Indexing " + m));
+                    var idx = ClutComposer.EnsureIndex(TreeRootFor(src), (i, n, m) => r(i, n, Loc.F("Indexing {0}", m)));
                     res = ClutComposer.Split(edited, src, idx, null, outDir);
                 });
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Rebuild failed:\n\n" + ex.Message,
-                    "Rebuild Textures", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, Loc.F("Rebuild failed:\n\n{0}", ex.Message),
+                    Loc.T("Rebuild Textures"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
             if (res == null || !string.IsNullOrEmpty(res.Error))
             {
-                MessageBox.Show(this, "Rebuild failed:\n\n" + (res != null ? res.Error : "unknown error"),
-                    "Rebuild Textures", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, Loc.F("Rebuild failed:\n\n{0}", res != null ? res.Error : Loc.T("unknown error")),
+                    Loc.T("Rebuild Textures"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
-            string msg = "Wrote " + res.Written.Count + " per-row PNG(s) to:\n" + outDir +
-                "\n\nPalette rows used: " + string.Join(", ", res.RowsUsed) +
-                "\n\nDrop these into gamedata/load/<FOLDER>/ (e.g. CHARA) and tick " +
-                "\"Enable loose file support\".";
+            string msg = Loc.F("Wrote {0} per-row PNG(s) to:\n{1}", res.Written.Count, outDir) +
+                "\n\n" + Loc.F("Palette rows used: {0}", string.Join(", ", res.RowsUsed)) +
+                "\n\n" + Loc.F("Drop these into gamedata/load/<FOLDER>/ (e.g. CHARA) and tick \"{0}\".",
+                                Loc.T("Enable loose file support (required for load-folder mods)"));
             if (res.RowsDropped.Count > 0)
-                msg += "\n\nRow(s) " + string.Join(", ", res.RowsDropped) + " are past the game's 16-row " +
-                       "limit and were skipped — it could never load them.";
-            if (MessageBox.Show(this, msg + "\n\nOpen the output folder?",
-                    "Rebuild Textures", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                msg += "\n\n" + Loc.F("Row(s) {0} are past the game's 16-row limit and were skipped — it could never load them.",
+                                       string.Join(", ", res.RowsDropped));
+            if (MessageBox.Show(this, msg + "\n\n" + Loc.T("Open the output folder?"),
+                    Loc.T("Rebuild Textures"), MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
             {
                 try { System.Diagnostics.Process.Start(outDir); } catch { }
             }
@@ -1382,6 +1787,48 @@ namespace SilentHillPC_Launcher
             ConverterActions.OpenAudioTool(this, _gameRoot);
         }
 
+        private const string CompositeInstallHelp =
+            "INSTALLING A COMPOSITE DIRECTLY (upscales, BC7)\n" +
+            "\n" +
+            "    A reference composite (NAME_reference.png, from \"Reference ▾\" or the\n" +
+            "    reference box in \"Extract BIN…\") is the complete in-game image of its\n" +
+            "    texture. Upscale or repaint it and install it under the same name: BG's\n" +
+            "    NAME_reference.png goes to gamedata\\load\\BG\\, or into a mod's load folder.\n" +
+            "    That one image replaces every palette of the texture, so there is no\n" +
+            "    pNN.png set to make. For BC7, convert it to NAME_reference.dds.\n" +
+            "\n" +
+            "    The exception is a sheet reported as over 20% shared: it draws several\n" +
+            "    palettes over the same pixels, which one image cannot hold, so use\n" +
+            "    \"Rebuild…\" for it. A per-row NAME.TIM.pNN.png set, or a NAME.png, wins\n" +
+            "    over a NAME_reference.png for the same texture.";
+
+        /// <summary>The extractor's "delete original TIM", deferred past the composites: removes
+        /// each .TIM under <paramref name="root"/> whose converted PNG sits beside it (FOO.png or
+        /// the per-row FOO.TIM.p00.png), the same rule the extractor applies.</summary>
+        private static int DeleteConvertedTims(string root)
+        {
+            int n = 0;
+            foreach (string tim in Directory.EnumerateFiles(root, "*.TIM", SearchOption.AllDirectories))
+            {
+                string png = Path.Combine(Path.GetDirectoryName(tim), Path.GetFileNameWithoutExtension(tim) + ".png");
+                if (!File.Exists(png) && !File.Exists(tim + ".p00.png")) continue;
+                try { File.Delete(tim); n++; } catch { }
+            }
+            return n;
+        }
+
+        private static string ReferenceTreeFor(string tree)
+        {
+            return tree.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "_reference";
+        }
+
+        private static string InstallableNote()
+        {
+            return Loc.T("Each NAME_reference.png installs as it is, at any upscale: copy the ones you " +
+                         "edited into the texture's folder under gamedata\\load (or a mod's load folder), " +
+                         "or convert them to BC7 .dds first. One image covers every palette of its texture.");
+        }
+
         /// <summary>Best-effort guess of the texture or model a reference PNG came from
         /// (NAME_reference.png -> NAME.TIM / .ILM / .PLM / .IPD beside it). The .TIM wins:
         /// it is the target that gets the whole-corpus palette-row union.</summary>
@@ -1412,7 +1859,7 @@ namespace SilentHillPC_Launcher
                 "",
                 "1.  Extract the textures.",
                 "    Click \"Extract BIN…\", pick your Silent Hill .bin, and tick",
-                "    \"Convert textures to PNG\". You get the disc's folder tree with every",
+                "    \"Convert textures (TIM) to PNG\". You get the disc's folder tree with every",
                 "    texture as a .png — for example the title screen is  TIM\\TITLE_E.png.",
                 "",
                 "    MONSTERS & CHARACTERS use ONE texture sheet with SEVERAL palettes —",
@@ -1453,7 +1900,7 @@ namespace SilentHillPC_Launcher
                 "",
                 "EDITING CHARACTER MODELS (advanced)",
                 "",
-                "    \"Model → OBJ…\" writes a model out as a .obj you can open in Blender,",
+                "    \"Model → OBJ ▾\" writes a model out as a .obj you can open in Blender,",
                 "    along with a .mtl and a .ilmmeta.json. Keep that .ilmmeta.json — the",
                 "    import step needs it.",
                 "",
@@ -1462,7 +1909,7 @@ namespace SilentHillPC_Launcher
                 "    remove objects: that list IS the rig, and changing it breaks every",
                 "    animation the character has.",
                 "",
-                "    \"OBJ → Model…\" folds the edited .obj back into a new .ILM. It asks for",
+                "    \"OBJ → Model ▾\" folds the edited .obj back into a new .ILM. It asks for",
                 "    three things: your .obj, the ORIGINAL .ILM it came from, and where to",
                 "    save — the .ilmmeta.json is picked up automatically from beside the",
                 "    .obj. Bones, draw order and palette rows are copied from the original.",
@@ -1554,10 +2001,13 @@ namespace SilentHillPC_Launcher
                 "    every existing animation keeps working. That is also why the one rule",
                 "    from above still stands — never rename, add or remove an 'o' OBJECT.",
                 "",
-                "    Preview before you install: \"View Model…\" opens the rebuilt .ILM.",
+                "    Preview before you install: \"Model Viewer\" opens the rebuilt .ILM.",
             };
 
-            ShowTextDialog("Loose-File Mods — Help", lines, false);
+            // Translated as one block: the steps refer back to each other, so
+            // line-by-line keys would read as disconnected fragments.
+            string text = Loc.T(string.Join("\n", lines)) + "\n\n" + Loc.T(CompositeInstallHelp);
+            ShowTextDialog(Loc.T("Loose-File Mods — Help"), text.Split('\n'), false);
         }
 
         /// <summary>Scrollable read-only text modal — the shape the Help dialog has always had,
@@ -1568,15 +2018,104 @@ namespace SilentHillPC_Launcher
             ConverterActions.ShowTextDialog(this, title, lines, monospace);
         }
 
+        /// <summary>Download and install the catalog mods ticked in the Essential section,
+        /// enabled, so the Apply that follows deploys them. False if the user cancelled or a
+        /// download failed (Apply then stops, and nothing already installed is lost).</summary>
+        private bool InstallTickedEssentials()
+        {
+            if (_catalog == null || _toInstall.Count == 0) return true;
+            var todo = _catalog.Mods.Where(m => _toInstall.Contains(m.Id) &&
+                                                EssentialMods.FindInstalled(m, _mgr.Mods) == null).ToList();
+            if (todo.Count == 0) { _toInstall.Clear(); return true; }
+
+            _mgr.SaveState();
+            var installed = new List<string>();
+            bool finished;
+            try
+            {
+                finished = ProgressDialog.RunCancellable(this, Loc.T("Downloading mods…"), (r, cancelled) =>
+                {
+                    foreach (var em in todo)
+                    {
+                        if (cancelled()) return;
+                        string name = EssentialMods.Install(em, _mgr, r, cancelled);
+                        if (name != null) installed.Add(name);
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, Loc.F("Failed to download mods:\n\n{0}", ex.Message), Loc.T("Mod Manager"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                finished = false;
+            }
+
+            _mgr.Scan();
+            // Marked with the catalog id, so it is found again as this entry even if
+            // a copy of the same mod was also dropped in by hand.
+            var taken = new List<ModEntry>();
+            foreach (var em in todo)
+            {
+                var m = EssentialMods.FindInstalled(em, _mgr.Mods, taken);
+                if (m == null) continue;
+                taken.Add(m);
+                m.Enabled = true;
+                m.EssentialId = em.Id;
+                m.EssentialSha = em.Sha256;
+                _toInstall.Remove(em.Id);
+            }
+            _mgr.SaveState();
+            Populate();
+            return finished;
+        }
+
         private static void AppendFileList(System.Text.StringBuilder sb, List<string> files, int max)
         {
             for (int i = 0; i < files.Count && i < max; i++) sb.Append("  ").Append(files[i]).Append('\n');
-            if (files.Count > max) sb.Append("  … and ").Append(files.Count - max).Append(" more\n");
+            if (files.Count > max) sb.Append("  ").Append(Loc.F("... and {0} more", files.Count - max)).Append('\n');
+        }
+
+        /// <summary>The first Apply of each mod with game code of its own (DLLs) shows a
+        /// short note naming it; agreed to once, that mod does not ask again. Asked here,
+        /// not at import, because nothing in the library runs until Apply deploys it,
+        /// and an archive's DLLs can be read only once it is unpacked.</summary>
+        private bool ConfirmNewCodeMods()
+        {
+            var names   = new List<string>();
+            var unusual = new List<string>();
+            var asked   = new List<ModEntry>();
+            var keys    = new List<string>();
+            foreach (var m in _mgr.Mods)
+            {
+                if (!m.Enabled || !ModManager.IsCodeMod(m)) continue;
+                var odd = PeImports.ScanModForSuspiciousDlls(m.LibraryPath);
+                string key = ModManager.CodeModAckKey(m, odd);
+                if (_mgr.DllModsAcked.Contains(key)) continue;
+                names.Add(m.Label);
+                unusual.AddRange(odd);
+                asked.Add(m);
+                keys.Add(key);
+            }
+            if (names.Count == 0) return true;
+            if (!DllWarningDialog.Show(this, names, unusual)) return false;
+            // A mod asked again (its DLLs changed) keeps only its newest answer.
+            foreach (var m in asked)
+            {
+                string name = m.Name ?? "";
+                _mgr.DllModsAcked.RemoveWhere(k => k.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+                                                   k.StartsWith(name + "|", StringComparison.OrdinalIgnoreCase));
+            }
+            foreach (var k in keys) _mgr.DllModsAcked.Add(k);
+            _mgr.SaveState();
+            return true;
         }
 
         private void OnApply(object sender, EventArgs e)
         {
             CommitOrderAndState();
+            if (!ApplyCharacterChanges()) return;
+            if (!InstallTickedEssentials()) return;
+            if (!ConfirmNewCodeMods()) return;
             try
             {
                 // Files of the user's own in gamedata/load or gamedata/FMV: ones they
@@ -1587,20 +2126,20 @@ namespace SilentHillPC_Launcher
                 if (pv.Count > 0)
                 {
                     var sb = new System.Text.StringBuilder();
-                    sb.Append("Applying will overwrite ").Append(pv.Count).Append(" file(s) of yours.\n");
+                    sb.Append(Loc.F("Applying will overwrite {0} file(s) of yours.", pv.Count)).Append('\n');
                     if (pv.Foreign.Count > 0)
                     {
-                        sb.Append("\nFiles you added (not from a mod):\n");
+                        sb.Append('\n').Append(Loc.T("Files you added (not from a mod):")).Append('\n');
                         AppendFileList(sb, pv.Foreign, 8);
                     }
                     if (pv.Modified.Count > 0)
                     {
-                        sb.Append("\nFiles a mod deployed that you edited since:\n");
+                        sb.Append('\n').Append(Loc.T("Files a mod deployed that you edited since:")).Append('\n');
                         AppendFileList(sb, pv.Modified, 8);
                     }
-                    sb.Append("\nEach one is backed up and restored when the mod that replaced it is removed. " +
-                              "Overwrite them?");
-                    if (MessageBox.Show(this, sb.ToString(), "Mod Manager",
+                    sb.Append('\n').Append(Loc.T("Each one is backed up and restored when the mod that replaced it is removed. " +
+                                                  "Overwrite them?"));
+                    if (MessageBox.Show(this, sb.ToString(), Loc.T("Mod Manager"),
                             MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                         return;
                 }
@@ -1609,25 +2148,29 @@ namespace SilentHillPC_Launcher
                 // Cancel here aborts an archive being unpacked (the only slow part), not the
                 // apply itself: the pack is left off and everything else still commits, so the
                 // config on disk always matches the list the user is looking at.
-                ProgressDialog.RunCancellable(this, "Applying mods…",
+                ProgressDialog.RunCancellable(this, Loc.T("Applying mods…"),
                     (rep, cancelled) => { r = _mgr.Apply(_chkLoose.Checked, rep, cancelled); });
                 _chkLoose.Checked = r.LooseEnabled;
                 Populate(); // reflect enable/disable state changes
 
-                string msg = string.Format(
+                string msg = Loc.F(
                     "Applied.\n\nActive texture packs: {0}\nData overlays (load/): {1}\nGameplay (Code / DLL) mods: {2}\nFMV video mods: {3}\n" +
                     "Loose file support: {4}\nFiles copied: {5} ({6} already in place, left as is)",
-                    r.Texture, r.Load, r.Gameplay, r.Fmv, r.LooseEnabled ? "on" : "off", r.Files, r.Skipped);
+                    r.Texture, r.Load, r.Gameplay, r.Fmv, Loc.T(r.LooseEnabled ? "On" : "Off"), r.Files, r.Skipped);
+                if (r.PluginMods > 0)
+                    msg += "\n" + Loc.F("Plugins: on ({0} mod(s) use them)", r.PluginMods);
+                else if (r.PluginsTurnedOff)
+                    msg += "\n" + Loc.T("Plugins: off (no applied mod uses them)");
                 if (r.Warnings.Count > 0)
-                    msg += "\n\nWarnings:\n - " + string.Join("\n - ", r.Warnings);
+                    msg += "\n\n" + Loc.T("Warnings:") + "\n - " + string.Join("\n - ", r.Warnings);
 
-                MessageBox.Show(this, msg, "Mod Manager",
+                MessageBox.Show(this, msg, Loc.T("Mod Manager"),
                     MessageBoxButtons.OK,
                     r.Warnings.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Failed to apply mods:\n\n" + ex.Message, "Mod Manager",
+                MessageBox.Show(this, Loc.F("Failed to apply mods:\n\n{0}", ex.Message), Loc.T("Mod Manager"),
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }

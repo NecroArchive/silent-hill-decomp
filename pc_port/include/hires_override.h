@@ -103,6 +103,7 @@ unsigned int HiresOverride_LookupByTpageClut(int tpage, int clut,
  * must be treated as a miss. Used by the modern glTF item path, whose meshes
  * carry their own base-colour image rather than a PSX CLUT. */
 unsigned int HiresOverride_CreateTextureRGBA(const unsigned char* rgba, int w, int h);
+void HiresOverride_DeleteTexture(unsigned int texture);
 
 void HiresOverride_LogStats(void);
 
@@ -146,6 +147,11 @@ void HiresOverride_LogStats(void);
 #define HIRES_POOL_CLUT_ROW_BASE  512
 #define HIRES_POOL_SLOT_MAX       512
 #define HIRES_POOL_MAX_ROWS       16
+
+/* A pool slot's palette on the disc, and the disc palette word of a pool clut
+ * word (-1 when the slot's origin is not known). */
+int HiresOverride_PoolSlotNativeClut(int slotId, int* clutX, int* clutY);
+int HiresOverride_PoolClutToNative(int clutWord);
 #define HIRES_POOL_CHARA_SLOT_BASE 256
 
 /* Play-as player body TIM (pc_playas.c) — first id past the chara range
@@ -167,6 +173,29 @@ void HiresOverride_CharaPoolSlotReset(int slotId);
 
 /* Pre-decoded RGBA variants (DuckStation texture-pack composites). The rect
  * form replaces in place when an identical key is re-registered. */
+/* The pool texture a prim clut word selects, read without the side effects
+ * of a lookup made for drawing (no compose request, no LRU stamp): its GL
+ * texture, the disc TIM's pixel size that prim UVs are measured in, and a
+ * stamp that changes whenever the texture's pixels do. Returns 0 when the word
+ * is not a pool slot or nothing is loaded for it. */
+/* Piece replacements: one picture of a texture page, by its texel rectangle
+ * (hires_override.c). */
+void         HiresOverride_PoolSlotSetPieces(int slotId, const char* dir);
+unsigned int HiresOverride_PieceLookup(int setIdx, int u0, int v0, int u1, int v1,
+                                       int* outNativeW, int* outNativeH, int* outOffsetX, int* outOffsetY,
+                                       int* outHiresW, int* outHiresH);
+int          HiresOverride_PoolSlotPieceSet(int clutWord);
+/* Texture tool swaps: a pool row drawn from a texture the tool made. */
+int            HiresOverride_ToolSwapCount(void);
+int            HiresOverride_ToolSwapActive(int slotId, int row);
+void           HiresOverride_ToolSwapClear(int slotId, int row);
+int            HiresOverride_ToolSwapSet(int slotId, int row, const unsigned char* rgba, int w, int h);
+void           HiresOverride_ToolSwapRebind(void);
+int            HiresOverride_PoolSlotFromClut(int clutWord, int* outSlot, int* outRow);
+unsigned char* HiresOverride_PoolRowReadRGBA(int slotId, int row, int* outW, int* outH, int* outNativeW, int* outNativeH);
+int  HiresOverride_PoolSlotPeek(int clutWord, unsigned* outGlTexture, int* outNativeW, int* outNativeH,
+                                unsigned* outStamp);
+
 int  HiresOverride_PoolSlotRegisterRGBA(int slotId, int row,
                                         const unsigned char* rgba, int w, int h,
                                         int nativePixelW, int nativePixelH);
@@ -245,14 +274,25 @@ int  HiresOverride_RegisterDdsKeyed(const char* label,
  * VRAM region that was just rewritten — pool slots and map atlas VRAM
  * recycle the same rect+clut for different TIMs, and a surviving entry
  * would bind the OLD image to the new material's prims. Call for every
- * VRAM upload (pixels and CLUT rects). */
+ * VRAM upload (pixels and CLUT rects). Pinned entries are exempt. */
 void HiresOverride_InvalidateVramRect(int x, int y, int w, int h);
+
+/* Pin (or unpin) the entry registered under exactly this key, so neither
+ * HiresOverride_InvalidateVramRect nor the evictor removes it. For an override
+ * whose VRAM home is on purpose never uploaded (the PAL font grid on a USA or
+ * Japanese disc); the owner drops it with HiresOverride_DropVramRect. Both
+ * return -1 when no entry has that key. */
+int HiresOverride_PinVramRect(int vramX, int vramY, int vramW, int vramH,
+                              int clutX, int clutY, int bitDepth, int pin);
+int HiresOverride_DropVramRect(int vramX, int vramY, int vramW, int vramH,
+                               int clutX, int clutY, int bitDepth);
 
 /* True once live pack-composed GL textures exceed the byte budget. Pack
  * compose loops (fsqueue_3.c) stop making MORE pack textures then — rows
  * past the cap keep native disc art. Frees credit the budget back. Guards
  * the whole-town texture-all path against multi-GB pack blowups. */
 int HiresOverride_PackBudgetExceeded(void);
+void HiresOverride_VramReport(int* totalMb, int* freeMb, int* packMb);
 /* True above the eviction TARGET (7/8 of the cap). Admission still gates on
  * PackBudgetExceeded; only the evictor uses this, so it frees a margin instead
  * of parking the run exactly on the cap. */
@@ -307,5 +347,13 @@ void HiresOverride_ClampBudgetToVram(void);
 #ifdef __cplusplus
 }
 #endif
+
+/* PBR companions of a loose replacement ("X_n.png" normal map, "X_orm.png"
+ * occlusion/roughness/metal): read for colorPath between Begin and End, they
+ * follow every texture that registration uploads. Lookup: by the colour
+ * texture a prim draws with; 0 when it has none. */
+void HiresOverride_PbrBegin(const char* colorPath);
+void HiresOverride_PbrEnd(void);
+int  HiresOverride_PbrLookup(unsigned int color, unsigned int* nrm, unsigned int* orm);
 
 #endif /* HIRES_OVERRIDE_H */

@@ -12,6 +12,7 @@
 #include "sh_log.h"
 #include "pc_config.h"
 #include "pc_rando.h"
+#include "pc_quicksave.h"
 
 #include <SDL.h>
 
@@ -24,7 +25,7 @@
  * without a hand-maintained room table, and lifts by itself the moment the boss
  * dies — the walk back out of the chamber stays saveable. Quick LOAD is left
  * alone: getting out is never the problem. */
-static int Pc_QuickSave_BossActive(void)
+int Pc_QuickSave_BossActive(void)
 {
     static const unsigned char s_bossCharas[] = {
         Chara_SplitHead,    /* school basement / sewer */
@@ -60,6 +61,30 @@ static int Pc_QuickSave_BossActive(void)
     return 0;
 }
 
+/* The player can lift the block (console bosssave, off by default): a save
+ * made mid-fight is theirs to regret. */
+int Pc_QuickSave_BossBlocks(void)
+{
+    return !g_PcConfig.quickSaveBoss && Pc_QuickSave_BossActive();
+}
+
+void Pc_QuickSave_OpenSaveScreen(void)
+{
+    SysWork_SavegameUpdatePlayer();
+    Screen_Refresh(320, 0);
+    GameFs_SaveLoadBinLoad();
+    Fs_QueueWaitForEmpty();
+    Game_StateSetNext(GameState_SaveScreen);
+}
+
+void Pc_QuickSave_OpenLoadScreen(void)
+{
+    Screen_Refresh(320, 0);
+    GameFs_SaveLoadBinLoad();
+    Fs_QueueWaitForEmpty();
+    Game_StateSetNext(GameState_LoadSavegameScreen);
+}
+
 void Pc_QuickSaveLoadUpdate(void)
 {
     static SDL_Scancode scSave   = SDL_SCANCODE_UNKNOWN;
@@ -69,15 +94,16 @@ void Pc_QuickSaveLoadUpdate(void)
     static int          prevLoad = 0;
 
     extern int g_PcConsoleInputActive;
+    extern int Pc_ConsoleIsOpen(void);
 
     const Uint8* keys;
     int          curSave;
     int          curLoad;
 
-    if (!resolved) {
+    if (resolved != g_PcBindsGen + 1) {
         scSave   = SDL_GetScancodeFromName(g_PcConfig.keyQuickSave);
         scLoad   = SDL_GetScancodeFromName(g_PcConfig.keyQuickLoad);
-        resolved = 1;
+        resolved = g_PcBindsGen + 1;
     }
 
     /* A randomizer run cannot be saved or reloaded. */
@@ -106,23 +132,16 @@ void Pc_QuickSaveLoadUpdate(void)
      * console input line is open. */
     if (g_GameWork.gameState == GameState_InGame &&
         g_SysWork.sysState == SysState_Gameplay &&
-        !g_PcConsoleInputActive)
+        !Pc_ConsoleIsOpen())
     {
-        if (curSave && !prevSave && Pc_QuickSave_BossActive()) {
+        if (curSave && !prevSave && Pc_QuickSave_BossBlocks()) {
             SH_DBG_ECHO("Can't quick save during a boss fight");
         } else if (curSave && !prevSave) {
             SH_DBG("[QUICK] opening save screen (%s)", g_PcConfig.keyQuickSave);
-            SysWork_SavegameUpdatePlayer();
-            Screen_Refresh(320, 0);
-            GameFs_SaveLoadBinLoad();
-            Fs_QueueWaitForEmpty();
-            Game_StateSetNext(GameState_SaveScreen);
+            Pc_QuickSave_OpenSaveScreen();
         } else if (curLoad && !prevLoad) {
             SH_DBG("[QUICK] opening load screen (%s)", g_PcConfig.keyQuickLoad);
-            Screen_Refresh(320, 0);
-            GameFs_SaveLoadBinLoad();
-            Fs_QueueWaitForEmpty();
-            Game_StateSetNext(GameState_LoadSavegameScreen);
+            Pc_QuickSave_OpenLoadScreen();
         }
     }
 

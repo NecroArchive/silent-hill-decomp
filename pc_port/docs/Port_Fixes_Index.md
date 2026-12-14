@@ -13,7 +13,7 @@ marked **⚠ band-aid**. Fixes of the same root cause are grouped together.
 Links point at the current `pc-port` branch; line numbers may drift, so the
 function name is the stable anchor. Each entry cites the commit with the full diff.
 
-Repo: `https://github.com/SlickAmogus/silent-hill-decomp` (branch `pc-port`)
+Repo: `https://github.com/SlickAmogus/sh1pc` (branch `pc-port`)
 
 ## Index
 - [1. Faults PSX hardware tolerated that x86 traps on (NULL deref, div-by-zero)](#1-faults-psx-hardware-tolerated-that-x86-traps-on)
@@ -41,35 +41,35 @@ crash" outcome.
   WinDbg-confirmed. Guard skips the bone loop after the root coord is initialised.
   The slot was NULL because of the duplicated chara-anim array (§7, `0d57ece35`);
   with that fixed the guard is a defensive no-op.
-  [`Anim_BoneInit`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/gfx/bodyprog_anim_800445A4.c#L41) ·
-  commit [`1a1bdda6e`](https://github.com/SlickAmogus/silent-hill-decomp/commit/1a1bdda6e)
+  [`Anim_BoneInit`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/gfx/bodyprog_anim_800445A4.c#L41) ·
+  commit [`1a1bdda6e`](https://github.com/SlickAmogus/sh1pc/commit/1a1bdda6e)
 - **NPC `playbackFunc` NULL guards.** Several `*_ANIM_INFOS[status].playbackFunc`
   entries are NULL on PC (see §2); calling through them crashed Cheryl and the cat.
   ⚠ band-aid where it hides a zero-stub table — the real fix is §2.
-  [`cat.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/maps/characters/cat.c#L46) ·
-  [`cheryl.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/maps/characters/cheryl.c#L59) ·
-  commit [`4f24526d1`](https://github.com/SlickAmogus/silent-hill-decomp/commit/4f24526d1)
+  [`cat.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/maps/characters/cat.c#L46) ·
+  [`cheryl.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/maps/characters/cheryl.c#L59) ·
+  commit [`4f24526d1`](https://github.com/SlickAmogus/sh1pc/commit/4f24526d1)
 - **MIPS argument-eval-order NULL deref** in `Collision_CharaCollisionSetup` /
   `func_8006A42C`. The merge reordered an expression whose side effect must run
   before the deref; restored MIPS left-to-right order. Caused an in-game NULL deref.
-  commit [`c49602177`](https://github.com/SlickAmogus/silent-hill-decomp/commit/c49602177)
+  commit [`c49602177`](https://github.com/SlickAmogus/sh1pc/commit/c49602177)
 - **Integer divide-by-zero — chemical-on-hand cutscene crash.** The melting-smoke
   particle updater `sharedFunc_800CBB30_1_s01` does `Rng_Rand16() % temp_s1`; a
   freshly-spawned particle has ~zero velocity so `temp_s1` (its speed) is 0 → `#DE`.
   WinDbg-confirmed. Guard the `%` and the sibling growth-term `/` (its denominator
   reaches 0 as the cos input sweeps); also fixes map6_s04 (shares the file).
-  [`unk_draw_m1s01.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/maps/unk_draw_m1s01.c#L136) ·
-  commit [`f7cd4ff5c`](https://github.com/SlickAmogus/silent-hill-decomp/commit/f7cd4ff5c)
+  [`unk_draw_m1s01.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/maps/unk_draw_m1s01.c#L136) ·
+  commit [`f7cd4ff5c`](https://github.com/SlickAmogus/sh1pc/commit/f7cd4ff5c)
 - **Drain-valve cutscene crash — GTE SZ saturates to 0.** `func_800CE164`
   (map1_s03 drip drawer) divides the quad size by the projected depth; a drip
   on/behind the camera plane stores SZ 0. Skip the quad that frame.
-  [`unk_draw_800CDCE0.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/maps/map1_s03/unk_draw_800CDCE0.c) ·
-  commit [`ace3bc504`](https://github.com/SlickAmogus/silent-hill-decomp/commit/ace3bc504)
+  [`unk_draw_800CDCE0.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/maps/map1_s03/unk_draw_800CDCE0.c) ·
+  commit [`ace3bc504`](https://github.com/SlickAmogus/sh1pc/commit/ace3bc504)
 - **Classroom-key crash + camera-warp crash (user crash dumps).** The school
   water-drip drawer `sharedFunc_800CBDA8_1_s02` divides by emitter duration
   fields that can be 0; `vcAutoRenewalCamTgtPos` divides the warp delta by
   `g_DeltaTime`, which is 0 on pause/console/sub-hblank frames on PC.
-  commit [`773bc4f29`](https://github.com/SlickAmogus/silent-hill-decomp/commit/773bc4f29)
+  commit [`773bc4f29`](https://github.com/SlickAmogus/sh1pc/commit/773bc4f29)
 - **Character fog vertex-color corruption — negative fogRamp index.** The
   per-vertex depths live in s16 slots; a GTE SZ ≥ 32768 reads back negative,
   passes the `< (1 << depthShift)` range test and indexes `fogRamp[]` out of
@@ -77,8 +77,8 @@ crash" outcome.
   render used to disable fog entirely — that bypass is now removed and all
   characters fog like the world. `PC_FOG_VTX_RAMP` reads the depth as u16;
   same clamp in `func_80055B74`.
-  [`bodyprog_80055028.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/gfx/bodyprog_80055028.c) ·
-  commit [`74dbdbdbd`](https://github.com/SlickAmogus/silent-hill-decomp/commit/74dbdbdbd)
+  [`bodyprog_80055028.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/gfx/bodyprog_80055028.c) ·
+  commit [`74dbdbdbd`](https://github.com/SlickAmogus/sh1pc/commit/74dbdbdbd)
 - **Systematic div/rem-by-zero sweep (13 files).** Audited every division and
   modulo by a runtime value that can be zero. Same-class guards: the two
   remaining `/ g_DeltaTime` sites (`stalker.c`, `air_screamer.c`); two more
@@ -90,12 +90,12 @@ crash" outcome.
   `unk_draw_800CDCE0.c`, `particle_acid.c`; collision ray walk `/ subcellSize`
   and point-ray slope in `ray.c`; LOS `% spanAngleStep` in `los.c`; snow
   spawn-box corner `% temp_s3` in `particle.c`.
-  commit [`0aa67ef1e`](https://github.com/SlickAmogus/silent-hill-decomp/commit/0aa67ef1e)
+  commit [`0aa67ef1e`](https://github.com/SlickAmogus/sh1pc/commit/0aa67ef1e)
 
 ## 2. Zero-stubbed data tables → real tables
 
 During the port, data symbols with no decompiled definition were emitted as
-`u8 X[256] = {0}` zero-stubs in [`pc_port/src/stubs/data_stubs.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/pc_port/src/stubs/data_stubs.c).
+`u8 X[256] = {0}` zero-stubs in [`pc_port/src/stubs/data_stubs.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/pc_port/src/stubs/data_stubs.c).
 For animation-info tables that means every `playbackFunc` is NULL → the character's
 animation never advances (crash, or a cutscene that waits forever). Fix: extract the
 real table into `pc_port/src/<name>_anim_infos.c` and init it at startup
@@ -104,8 +104,8 @@ real table into `pc_port/src/<name>_anim_infos.c` and init it at startup
 
 - **`CAT_ANIM_INFOS` — cat locker cutscene froze.** Was a zero-stub; the cat never
   animated so the scene never ended. Real table from `cat.h` (PSX `0x800DC924`).
-  [`cat_anim_infos.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/pc_port/src/cat_anim_infos.c) ·
-  commit [`f3f5d354a`](https://github.com/SlickAmogus/silent-hill-decomp/commit/f3f5d354a)
+  [`cat_anim_infos.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/pc_port/src/cat_anim_infos.c) ·
+  commit [`f3f5d354a`](https://github.com/SlickAmogus/sh1pc/commit/f3f5d354a)
 - **Earlier members of the same family** (already real): `DAHLIA_`, `GROANER_`,
   `CREEPER_`, `BLOODSUCKER_`, `BLOODY_LISA_`, `ALESSA_`, `KAUFMANN_`,
   `HANGED_SCRATCHER_`, `LARVAL_STALKER_`, … in `pc_port/src/*_anim_infos.c`.
@@ -118,29 +118,29 @@ real table into `pc_port/src/<name>_anim_infos.c` and init it at startup
   layer 0) multiplied to 0 and the player muted itself two frames after
   `SdSeqPlay` (school: seq 786 started then `SD_Call(18)` stop). Extracted real
   tables from the PSX overlay binaries via
-  [`extract_map_data.py`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/pc_port/tools/extract_map_data.py)
+  [`extract_map_data.py`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/pc_port/tools/extract_map_data.py)
   (`TARGETS` + `EXTRA_SYMBOLS`; sizes tiling-verified against neighbour symbols).
-  commit [`9aa8d8326`](https://github.com/SlickAmogus/silent-hill-decomp/commit/9aa8d8326)
+  commit [`9aa8d8326`](https://github.com/SlickAmogus/sh1pc/commit/9aa8d8326)
 - **Enemy melee collision data** — same zero-stub class, different data: each
   enemy's per-keyframe hitbox/collision rodata was `{0}`, so melee passed straight
   through them (un-hittable). Extracted into `src/maps/characters/*_rodata.inc`
-  ([`stalker_rodata.inc`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/maps/characters/stalker_rodata.inc),
+  ([`stalker_rodata.inc`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/maps/characters/stalker_rodata.inc),
   creeper/hanged_scratcher/larval_stalker/romper/split_head/groaner). Grey-child/
-  Stalker family commit [`299ccf311`](https://github.com/SlickAmogus/silent-hill-decomp/commit/299ccf311),
-  Larval [`554b38e90`](https://github.com/SlickAmogus/silent-hill-decomp/commit/554b38e90),
-  Creeper+Hanged [`675fdbaf7`](https://github.com/SlickAmogus/silent-hill-decomp/commit/675fdbaf7).
+  Stalker family commit [`299ccf311`](https://github.com/SlickAmogus/sh1pc/commit/299ccf311),
+  Larval [`554b38e90`](https://github.com/SlickAmogus/sh1pc/commit/554b38e90),
+  Creeper+Hanged [`675fdbaf7`](https://github.com/SlickAmogus/sh1pc/commit/675fdbaf7).
 
 - **`D_800DB238` — Twinfeeler stayed fully visible underground.** The worm's
   burrow has two halves and only one of them had been fixed. `func_800D59EC`
   clears bit 0 of all 56 bones each frame and re-sets it on the segments listed
   in this table for the current burrow-anim frame; bit 0 zeroes that bone's whole
-  view-matrix rotation ([`bodyprog_bone_80044F14.c:371`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/gfx/bodyprog_bone_80044F14.c)),
+  view-matrix rotation ([`bodyprog_bone_80044F14.c:371`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/gfx/bodyprog_bone_80044F14.c)),
   collapsing the segment to a point — that IS how the game buries the body. With
   the table zeroed nothing was ever collapsed, so the whole worm drew through the
   ground, and `idx == 0` wrote the bit into `bones[-1]` six times a row. Real
   `s8[11][6]` (PSX `0x800DB238`, 0x44 B, -1 terminated) extracted from
   `MAP4_S03.BIN`. The earlier `D_800DB1D8..F8` batch made it SINK; this made it
-  HIDE. commit [`365970af1`](https://github.com/SlickAmogus/silent-hill-decomp/commit/365970af1)
+  HIDE. commit [`365970af1`](https://github.com/SlickAmogus/sh1pc/commit/365970af1)
 
 ## 3. IPD chunk streaming & buffer sizing
 
@@ -153,22 +153,22 @@ The map chunk pipeline was reworked for PC (synchronous reads, wider Hor+ view,
   map's original 1–2 count → 90/180 KB) overran into the neighbour, corrupting its
   header and model data (thousands of "invalid magic" reloads). Now slices by the
   map's **original** count; residency slots get their own buffers.
-  [`Ipd_ActiveChunksClear`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/gfx/bodyprog_80040B74.c#L744) ·
-  commit [`cc821b60b`](https://github.com/SlickAmogus/silent-hill-decomp/commit/cc821b60b)
+  [`Ipd_ActiveChunksClear`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/gfx/bodyprog_80040B74.c#L744) ·
+  commit [`cc821b60b`](https://github.com/SlickAmogus/sh1pc/commit/cc821b60b)
 - **School black-void — stale IPD buffer drawn.** After a map round-trip a chunk's
   buffer holds another map's data (bad magic) while `isLoaded` is stale-true; the
   reformat-fail path didn't clear it, so the renderer drew garbage. Force
   `isLoaded=false` on reformat fail. ⚠ partial — see §3 overrun for the real root of
   the broader thrash.
-  [`IpdHeader_FixOffsets`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/gfx/bodyprog_80040B74.c#L1942) ·
-  commit [`b87e51c14`](https://github.com/SlickAmogus/silent-hill-decomp/commit/b87e51c14)
+  [`IpdHeader_FixOffsets`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/gfx/bodyprog_80040B74.c#L1942) ·
+  commit [`b87e51c14`](https://github.com/SlickAmogus/sh1pc/commit/b87e51c14)
 - **`isLoaded` byte trusted before reformat** (the IPD file's byte 1 lands on
   `isLoaded` and is unreliable on PC) — the registry-based check that replaced it.
-  commit [`eb819f8b6`](https://github.com/SlickAmogus/silent-hill-decomp/commit/eb819f8b6)
+  commit [`eb819f8b6`](https://github.com/SlickAmogus/sh1pc/commit/eb819f8b6)
 - **`s_MapTerrain.activeChunks[256]` / `g_Map_ActiveChunksCollisionData[256]`
   overrun** — PC uses up to 256 active chunks vs PSX 4; arrays widened.
-  commits [`02d8d9ebe`](https://github.com/SlickAmogus/silent-hill-decomp/commit/02d8d9ebe),
-  [`fe4b6ec76`](https://github.com/SlickAmogus/silent-hill-decomp/commit/fe4b6ec76)
+  commits [`02d8d9ebe`](https://github.com/SlickAmogus/sh1pc/commit/02d8d9ebe),
+  [`fe4b6ec76`](https://github.com/SlickAmogus/sh1pc/commit/fe4b6ec76)
 
 ## 4. Fixed-point overflow
 
@@ -177,10 +177,10 @@ The map chunk pipeline was reworked for PC (synchronous reads, wider Hor+ view,
   merge regression broke *all* long-range checks, not just the chase). Applied the
   overflow-safe Q6-intermediate form **only at the affected Cheryl chase gates**, not
   globally (the global form rounds tiny distances to 0 and breaks collision divides).
-  [`math.h`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/include/bodyprog/math/math.h) ·
-  [`map0_s00_2.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/maps/map0_s00/map0_s00_2.c) ·
-  commits [`fc59e57de`](https://github.com/SlickAmogus/silent-hill-decomp/commit/fc59e57de),
-  [`6a2fa2995`](https://github.com/SlickAmogus/silent-hill-decomp/commit/6a2fa2995)
+  [`math.h`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/include/bodyprog/math/math.h) ·
+  [`map0_s00_2.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/maps/map0_s00/map0_s00_2.c) ·
+  commits [`fc59e57de`](https://github.com/SlickAmogus/sh1pc/commit/fc59e57de),
+  [`6a2fa2995`](https://github.com/SlickAmogus/sh1pc/commit/6a2fa2995)
 
 ## 5. 64-bit pointer width & struct layout
 
@@ -190,17 +190,17 @@ reverted fork pointer-width fixes back to `s32`. Symptom: faulting address like
 
 - **`s_CharaAnimData.allocAddr` — school save-load crash.** Field used as a pointer
   was `s32`; widened on PC.
-  commit [`301061e86`](https://github.com/SlickAmogus/silent-hill-decomp/commit/301061e86)
+  commit [`301061e86`](https://github.com/SlickAmogus/sh1pc/commit/301061e86)
 - **Split Head boss crash — decompiled PSX stack-frame aliasing.** The matched
   idiom `ptr = &sp18[i * 16] + 32` encodes "sp38 sits 0x20 past sp18 in the PSX
   frame"; PC local layout differs, so the alias write smashed the stack and a
   garbage index AV'd (`map1_s05.dll+0x586E`, two user dumps, deterministic).
   PC path uses `&sp38[i]` directly. Swept all of `src/` for the
   `&local[idx * stride] + offset` signature — this was the only instance.
-  [`split_head.c` `sharedFunc_800D3388_1_s05`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/maps/characters/split_head.c#L1437) ·
-  commit [`e14be74b7`](https://github.com/SlickAmogus/silent-hill-decomp/commit/e14be74b7)
+  [`split_head.c` `sharedFunc_800D3388_1_s05`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/maps/characters/split_head.c#L1437) ·
+  commit [`e14be74b7`](https://github.com/SlickAmogus/sh1pc/commit/e14be74b7)
 - General guidance on finding these lives in
-  [`struct_offset_portability.md`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/pc_port/docs/struct_offset_portability.md).
+  [`struct_offset_portability.md`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/pc_port/docs/struct_offset_portability.md).
 
 ## 6. High-FPS keyframe / frame-count timing (combat + cutscenes)
 
@@ -210,37 +210,37 @@ tick; PC runs uncapped/faster. Any logic that gates on an *exact* keyframe
 keyframe index steps past `N` without ever equalling it, so the gate never fires —
 a shot never dispatches, an animation never ends, a cutscene waits forever.
 **The fix is always one of:** use a range/`>=` check instead of `==`, or scale the
-quantity by [`TIMESTEP_SCALE_30_FPS`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/include/bodyprog/math/math.h#L89)
-/ [`TIMESTEP_30_FPS`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/include/game.h#L20).
+quantity by [`TIMESTEP_SCALE_30_FPS`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/include/bodyprog/math/math.h#L89)
+/ [`TIMESTEP_30_FPS`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/include/game.h#L20).
 Never re-introduce an `== exactKf` or a hardcoded frame counter. ⚠ Several of these
 started life as frame-count band-aids that were later replaced by the proper
 range/timestep form — watch for regressions reverting them.
 
 - **Handgun/weapon fire never dispatches.** The aim→fire gate compared
   `keyframeIdx == aimKf`; on PC the pose blew past it. Now
-  `SH_AIM_KF_REACHED(kf)` is `>=` ([`player_control.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/player_control.c#L3204)),
+  `SH_AIM_KF_REACHED(kf)` is `>=` ([`player_control.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/player_control.c#L3204)),
   fire allowed across the whole aim-HOLD window, and auto-aim target-switch
   transitions are FPS-proof. commits
-  [`c14f09683`](https://github.com/SlickAmogus/silent-hill-decomp/commit/c14f09683),
-  [`a0357b3dc`](https://github.com/SlickAmogus/silent-hill-decomp/commit/a0357b3dc),
-  [`3b0eaf275`](https://github.com/SlickAmogus/silent-hill-decomp/commit/3b0eaf275)
+  [`c14f09683`](https://github.com/SlickAmogus/sh1pc/commit/c14f09683),
+  [`a0357b3dc`](https://github.com/SlickAmogus/sh1pc/commit/a0357b3dc),
+  [`3b0eaf275`](https://github.com/SlickAmogus/sh1pc/commit/3b0eaf275)
 - **Death / grab / get-up freeze in non-map0 maps.** A frame-count `DEATH_STALL`
   band-aid never elapsed at high FPS (and read the wrong overlay field). Replaced
   with the real `field_38` overlay-read; band-aid removed.
-  ([`player_control.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/player_control.c) +
+  ([`player_control.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/player_control.c) +
   `bodyprog_anim_800445A4.c`) commit
-  [`8838b989c`](https://github.com/SlickAmogus/silent-hill-decomp/commit/8838b989c)
+  [`8838b989c`](https://github.com/SlickAmogus/sh1pc/commit/8838b989c)
 - **Cutscene timers never advance.** Events run a tick with `g_DeltaTime == 0` on
   PSX (compensated by event cadence); on PC that stalls every timer-based cutscene
   step. Feed `g_DeltaTimeRaw` during the event path instead.
-  [`game_sys_states.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/events/game_sys_states.c#L160)
+  [`game_sys_states.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/events/game_sys_states.c#L160)
 - **Melee phantom swing on release.** PSX never drains the attack shift register
   at swing end — the full hold history is what makes the tap detector reject a
   hold-release (`!(hold & 0x11)`). The PC swing-end drain zeroed it, so one refill
   tick of a continuing hold + release read as a fresh TAP → phantom slash. Now the
   register is set to 0x1F (full history) when the button is still held at swing end.
-  [`player_control.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/player_control.c) ·
-  commit [`1c5f7835e`](https://github.com/SlickAmogus/silent-hill-decomp/commit/1c5f7835e)
+  [`player_control.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/player_control.c) ·
+  commit [`1c5f7835e`](https://github.com/SlickAmogus/sh1pc/commit/1c5f7835e)
 - **Cutscene desync from anim-stuck detectors (Cybil scene).**
   `Player_AnimPlaybackStateGet` (polled by map-event scripts) compared
   `kf == endKeyframeIdx` (skippable at PC delta-time — the real stuck root, now
@@ -250,8 +250,8 @@ range/timestep form — watch for regressions reverting them.
   Detectors are now real-time (3 s/4 s/10 s) and reset per anim status. ⚠ detector
   (C) remains a band-aid for the still-open "nothing drives Harry into the pickup
   pose" root (KeyOfWoodman class).
-  [`player.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/maps/characters/player.c#L659) ·
-  commit [`00e1b3f3d`](https://github.com/SlickAmogus/silent-hill-decomp/commit/00e1b3f3d)
+  [`player.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/maps/characters/player.c#L659) ·
+  commit [`00e1b3f3d`](https://github.com/SlickAmogus/sh1pc/commit/00e1b3f3d)
 
 ## 7. Cutscene-specific regressions
 
@@ -261,22 +261,22 @@ Beyond timing (§6), cutscenes hit a cluster of 64-bit / merge issues:
   initializer* that assumed a PSX 1-word `P_TAG`; on 64-bit the tag is wider, so
   the prim was malformed. Build them at runtime (`setcode`/`setlen`/`setXY4`),
   like `screen_fade.c`. Also keep the cinematic FOV locked during the zoom-hold.
-  [`cutscene_border.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/screen/cutscene_border.c) ·
-  commits [`b43fdb5fd`](https://github.com/SlickAmogus/silent-hill-decomp/commit/b43fdb5fd),
-  [`4ce60bbc9`](https://github.com/SlickAmogus/silent-hill-decomp/commit/4ce60bbc9)
+  [`cutscene_border.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/screen/cutscene_border.c) ·
+  commits [`b43fdb5fd`](https://github.com/SlickAmogus/sh1pc/commit/b43fdb5fd),
+  [`4ce60bbc9`](https://github.com/SlickAmogus/sh1pc/commit/4ce60bbc9)
 - **Harry runs/walks in place during cutscene walks.** `sharedData_800D32A0_0_s02`
   (cutscene move speed) was declared `u8`, truncating the Q12 speed to 0. Widened
   the extern + the `data_stubs.c` storage. commit
-  [`bedd134b6`](https://github.com/SlickAmogus/silent-hill-decomp/commit/bedd134b6)
+  [`bedd134b6`](https://github.com/SlickAmogus/sh1pc/commit/bedd134b6)
 - **Turn-in-place during cutscenes.** The merge dropped/renamed the `HAS_PlayerState`
   defines several map headers rely on; restored. commit
-  [`89fe373df`](https://github.com/SlickAmogus/silent-hill-decomp/commit/89fe373df)
+  [`89fe373df`](https://github.com/SlickAmogus/sh1pc/commit/89fe373df)
 - **Cutscene walk player-state corruption.** A merge reverted a fork fix in
   `player.c`; re-applied. commit
-  [`81ab45503`](https://github.com/SlickAmogus/silent-hill-decomp/commit/81ab45503)
+  [`81ab45503`](https://github.com/SlickAmogus/sh1pc/commit/81ab45503)
 - **Lighter-hold flame detaches from the hand.** The raised-arm bone coord wasn't
   invalidated so the flame tracked a stale transform; force the arm-bone `flg`.
-  commit [`393faf46d`](https://github.com/SlickAmogus/silent-hill-decomp/commit/393faf46d)
+  commit [`393faf46d`](https://github.com/SlickAmogus/sh1pc/commit/393faf46d)
 - **Walk/sidestep in place + no wall smack — fused speed/distance fields.** The
   fork predated upstream's rename of the player speed field: upstream uses
   `playerProps.moveSpeed` (persistent) for every speed ramp and `runDistance`
@@ -288,9 +288,9 @@ Beyond timing (§6), cutscenes hit a cluster of 64-bit / merge issues:
   upstream 1:1. Found while bringing up `movement_original` (the original
   PSX lower-body machine, now the default — the legacy PC movement shim
   remains for the TPS debug camera).
-  [`player_control.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/player_control.c) ·
-  commits [`3cd9a5e8d`](https://github.com/SlickAmogus/silent-hill-decomp/commit/3cd9a5e8d),
-  [`e6aa45e0d`](https://github.com/SlickAmogus/silent-hill-decomp/commit/e6aa45e0d)
+  [`player_control.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/player_control.c) ·
+  commits [`3cd9a5e8d`](https://github.com/SlickAmogus/sh1pc/commit/3cd9a5e8d),
+  [`e6aa45e0d`](https://github.com/SlickAmogus/sh1pc/commit/e6aa45e0d)
 - **Invisible school cat — duplicated chara anim array.** The Jun 2026 merge left
   the same PSX array under two names: fork `g_CharaTypeAnimInfo` (written by the
   loader) and upstream `g_CharaModelAnimsData` (read by `Chara_BonesInit`, never
@@ -301,8 +301,8 @@ Beyond timing (§6), cutscenes hit a cluster of 64-bit / merge issues:
   `Anim_CharaTypeAnimInfoClear` PSX byte-count `bzero(…, 72)` that only cleared
   1.8 of 3 slots with 64-bit pointers (stale anim headers across map loads —
   prime suspect for the "warped gray polygon blob" in school hallways).
-  [`fs_chara_anim.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/game_boot/fs_chara_anim.c) ·
-  commit [`0d57ece35`](https://github.com/SlickAmogus/silent-hill-decomp/commit/0d57ece35)
+  [`fs_chara_anim.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/game_boot/fs_chara_anim.c) ·
+  commit [`0d57ece35`](https://github.com/SlickAmogus/sh1pc/commit/0d57ece35)
 
 > Already covered above and also cutscene-relevant: `CAT_ANIM_INFOS` zero-stub
 > (§2) and the `Anim_BoneInit` / `playbackFunc` NULL guards (§1) — both of which
@@ -821,20 +821,37 @@ QoL feature, not a fix (config `mouse_cursor`, default on; inert while the
 TPS/OTS/FPS camera captures the pointer). Game-code touch points:
 
 - **`Gfx_CursorDraw`** (`bodyprog_800881B8.c`): SH_PC_PORT hook — the shared
-  chokepoint every free-cursor puzzle (piano, plate, door panels, map pan)
-  draws through. Hands `pc_mouse_cursor.c` the puzzle's current cursor position
-  (framebuffer centre-origin px) and left/right click into enter/cancel on
-  `g_Controller0`, so all puzzles gain mouse control with no per-puzzle code.
-  Cursor control is an **absolute servo** (commit `18a49bc42`): the injector
-  deflects the left stick proportional to the error between the puzzle's own
-  cursor and the framebuffer point the mouse is over. The earlier delta-velocity
-  injection lost range to the stick's ±127 clamp and the height scaling — at
-  sensitivity 1 a full mouse sweep only covered ~62% of the puzzle's cursor
-  range (e.g. piano X∈[-89,85]/Y∈[-71,84]px, moved by `leftX*16384/75`), so the
-  cursor stopped ~2/3 down. The servo is closed-loop on the puzzle's own cursor,
-  so it converges on exactly where the mouse points regardless of framebuffer
-  height, stick scale, or the clamp; it engages on a mouse move and releases on
-  arrival so an idle mouse leaves a real pad's stick alone.
+  chokepoint every free-cursor puzzle (piano, plate, elevator, door panels)
+  draws through. Marks a puzzle as on screen, so left/right click land as
+  enter/cancel on `g_Controller0` and the TPS/OTS capture lets the pointer go.
+- **Puzzle cursor placement** (2026-10-26): each puzzle calls
+  `Pc_MouseCursor_PuzzleOverride(&cursorX, &cursorY)` just before it adds the
+  stick to its Q12 cursor (12 sites: `map1_s01` piano, `map3_s03` x2,
+  `map5_s01`, `map7_s01_2` x2, `map7_s02_2` x2, and the shared
+  `sharedFunc_800D15F0_3_s01.h` elevator / `sharedFunc_800DB60C_7_s01.h` 3x3
+  door). While the mouse owns the cursor it is written straight to the point
+  under the pointer, the same absolute mapping the menus use; the puzzle's own
+  clamp still bounds it. A mouse move takes ownership, a stick past
+  `STICK_THRESHOLD` hands it back, and the stick is zeroed while the mouse owns
+  it so pad drift can't offset the cursor. When the puzzle's clamp holds the
+  cursor short of the pointer, `Gfx_CursorDraw` reports the clamped position
+  and the OS pointer is warped back onto it (`SDL_WarpMouseInWindow`, window
+  focused only), so the pointer can't wander past the original bounds and have
+  to travel back before the cursor leaves the edge. This replaced the absolute servo
+  (`18a49bc42`), which steered the stick proportionally toward the pointer:
+  capped at ±127 (~6.8 px per 30 Hz frame) and easing in, so it felt floaty
+  and stopped up to 3 px short.
+- **Puzzle touchpad** (2026-10-26): a DualShock 4 / DualSense touchpad drag
+  moves the puzzle cursor relative to where it is (trackpad style, one full
+  swipe = picture width, Y scaled by `MC_TOUCHPAD_ASPECT` 0.5), and a touchpad
+  press confirms. Polled with `SDL_GameControllerGetTouchpadFinger` on every
+  pad PsyX has open (borrowed via `SDL_GameControllerFromInstanceID`, so
+  PsyCross is untouched); the finger already dragging keeps the cursor. Whichever
+  of stick, mouse and touchpad moved last owns the cursor. Over Bluetooth SDL
+  keeps these pads in simple reports (no touchpad, no rumble) unless
+  `SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE` / `_PS5_RUMBLE` are set, so `main_pc.c`
+  sets both before `PsyX_Initialise`; Steam used to be the only thing switching
+  them. Once on, a pad stays in extended reports until power-cycled.
 - **`GameState_MainMenu_Update`** (`events/title.c`): hover selects / click
   confirms on the entry list and difficulty rows (hit-tests the authored row
   bands: y=184+i*20 and y=204+i*20); draws the pointer after the text. The
@@ -1196,8 +1213,8 @@ adversarially-verified findings; the fixes:
   the current reports, and it was evaluated under the since-fixed PAL-50Hz vblank
   bug with the genuinely-regressive cap-skip also active. Differences: single
   clock source, no carry statics, catch-up bounded by the PSX step (below).
-  [`game_main.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/bodyprog/sys/game_main.c) ·
-  [`libgs_stub.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/pc_port/src/stubs/libgs_stub.c)
+  [`game_main.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/bodyprog/sys/game_main.c) ·
+  [`libgs_stub.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/pc_port/src/stubs/libgs_stub.c)
 - **Cutscene audio catch-up.** The 30fps cap + 15fps floor permanently discarded
   wall time on every slow frame (each load hitch pushed the scene further behind
   the still-playing voices; steady sub-30fps ran the whole scene in slow motion
@@ -1277,7 +1294,7 @@ findings adversarially verified; full voice-cmd table inventory):
   inter-line pacing. OpenAL drain signaled instantly, so each line advanced
   ~0.5s early and long dialogs compressed. Drain now holds the finished signal
   until the watchdog moment; explicit stops still signal immediately.
-  [`xa_player.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/pc_port/src/xa_player.c)
+  [`xa_player.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/pc_port/src/xa_player.c)
 - **XA freezes with the console** (`XaPlayer_SetPauseHold`), and the sector
   math derives from the parsed subheader (all 726 USA voice clips verified
   stereo 37800 by reading the disc — the old hardcode was benign on USA but
@@ -1368,7 +1385,7 @@ LESSON: a re-Init guard keyed only on `ptr == NULL` misses **stale non-NULL**
 pointers in reused npc/object slots. When a "was this initialized?" guard
 must survive slot recycling, test a field the initializer always populates
 (here `animInfo_24`), not just the top-level pointer.
-[`puppet_nurse.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/src/maps/characters/puppet_nurse.c#L342)
+[`puppet_nurse.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/src/maps/characters/puppet_nurse.c#L342)
 
 ## map6_s04 Flauros cutscene desync — unpad the subtitle page-advance gate (2026-07-16, commit `d9a34e548`)
 
@@ -1933,12 +1950,12 @@ arena with a canary, and the worst-case document is ~38 KiB of `POLY_FT4`.
 ## Play as another character — Lisa / Cybil / Kaufmann / Dahlia (2026-08-03)
 
 **Feature, PC-only.** `player_character` config key, console `PLAYAS <name>`, and
-in-game cycling: with `allow_debug_controls = 1`, turn on the K keyframe viewer
-and press `-` / `=` to cycle Harry → Lisa → Cybil → Kaufmann → Dahlia (the amber
-panel shows the selection; the rifle/shotgun give cheats on those keys stand
-down while K view is on). Turning K view off leaves you playing as the selected
-character; the choice persists to `config.cfg`. Groundwork for character
-selection (and eventually co-op skins).
+in-game cycling: with `allow_debug_controls = 1`, turn on the keyframe viewer
+(console `kf`) and press `-` / `=` to cycle Harry → Lisa → Cybil → Kaufmann →
+Dahlia (the amber panel shows the selection; the rifle/shotgun give cheats on
+those keys stand down while the viewer is on). Turning the viewer off leaves you
+playing as the selected character; the choice persists to `config.cfg`.
+Groundwork for character selection (and eventually co-op skins).
 
 **Mechanism** (`pc_port/src/pc_playas.c`): retarget
 `CHARA_FILE_INFOS[Chara_Harry].modelFileIdx/textureFileIdx` — the same row
@@ -3232,7 +3249,7 @@ world-pickup preview, the puzzle-item view — rendered its semi-transparent
 primitives solid.
 
 The port's sixteen `GsTMDfast*` emitters in
-[`libgs_stub.c`](https://github.com/SlickAmogus/silent-hill-decomp/blob/pc-port/pc_port/src/stubs/libgs_stub.c) build each
+[`libgs_stub.c`](https://github.com/SlickAmogus/sh1pc/blob/pc-port/pc_port/src/stubs/libgs_stub.c) build each
 output packet with `setPoly*()`, which writes the **opaque base code**
 (0x20/0x24/0x30/0x34/…), and never carried across the TMD mode byte's ABE bit.
 PsyCross decides blending on `polyTag->code & 2` alone, so the bit has to be
@@ -3282,3 +3299,86 @@ keyframes), which is why sideways sprint always worked. Clamp dropped so forward
 matches, and the aim-run states joined the exhaustion group so sprinting with a
 weapon up tires him at the usual rate.
 
+
+## Keyboard layouts and IMEs (2026-10-26, launcher 2026.10.26.2)
+
+**A CJK IME ate the keyboard.** SDL2 starts text input when it creates the
+window, which attaches the OS input method to it. With Microsoft Pinyin in
+Chinese mode every key press reaches the window as `VK_PROCESSKEY`, and SDL's
+IME handler swallows those, so `SDL_GetKeyboardState` never saw WASD, Shift or
+the console key: no movement, no run, a console that would not close, and F10
+blocked behind it (`g_PcConsoleInputActive`). `main_pc.c` now calls
+`SDL_StopTextInput()` right after `PsyX_Initialise`. That detaches the IME and
+also turns `SDL_TEXTINPUT` off, which matters: with text events on, SDL
+re-attaches the IME every time the window regains focus.
+
+**The console typed US positions.** It built characters from scancodes
+(`'A' + (sc - SDL_SCANCODE_A)` plus a punctuation table), so QWERTZ typed Z for
+Y and AltGr symbols were unreachable. It now takes characters from
+`SDL_TEXTINPUT` (Windows' own `WM_CHAR`) through PsyCross's
+`g_cfg_gameOnTextInput`. `Console_SyncTextInput` enables only the event state,
+never `SDL_StartTextInput`, so the IME stays detached while the console is open,
+and redoes that after a focus regain. AltGr (Left Ctrl + Right Alt on Windows)
+no longer counts as Ctrl for Ctrl+C / Ctrl+V.
+
+**Key names showed US positions.** Saved binds stay SDL scancode names (US
+positions), so a config means the same physical keys on any layout. Only the
+display changed: `BindInput_KeyLabel` (`pc_bind_input.c`) maps a saved name to
+its label on the active layout, used by the native Controls screen (glyph and
+text), the F10 bind panel and the F10 footer. Console `bind` / `unbind` resolve
+the typed name by label (`BindInput_ScancodeFromLabel`); config binds are
+parsed before SDL knows the layout, so `PcBinds_Update` re-resolves them once.
+Console binds made on a non-US layout before this were saved under the US
+letter and now point at the other key.
+
+**The launcher captured labels but saved positions.** `ControlsForm` mapped the
+WinForms `Keys` value, which follows the key's label, straight to an SDL
+scancode name, so binding the key labelled Y on QWERTZ bound the key labelled
+Z in game. Letters, top-row digits and OEM punctuation are now captured by PC
+scancode (`MapVirtualKey`, gated by `IsLayoutKey` because keypad `/` shares
+scancode 0x35 with `/`), and each box shows its key's label on the active
+layout. The saved name lives in the box's `Tag`; its text is display only.
+
+## Pause menu (2026-10-28)
+
+**PAUSED became a menu.** On PC, `SysState_GamePaused_Update` keeps its
+freeze, its `SD_Call(3)` mute and the debug L3 combo, then hands the rest to
+`Pc_PauseMenu_Update` (`pc_port/src/pc_pause_menu.c`): CONTINUE / SAVE / LOAD /
+OPTION / EXIT in FONT16 with the title's quote marks, over the frozen frame.
+The retail blink and pause-bind resume stay under `#else`. The rows and the Yes/No
+popup are a renderer-free model (`pc_pause_menu_core.c`, `pc_pause_menu_test`).
+SAVE and LOAD open the same screens as F6 / F8 (`Pc_QuickSave_Open*Screen`).
+In a randomizer run or with a live boss they are darkened, and a reason line
+shows.
+
+**Leaving and coming back.** SAVE / LOAD / OPTION set a pending return, and
+PsyCross's `g_PsxFreezeCaptureHold` keeps the paused frame from being
+overwritten while the other screen draws. The MainLoop post-update block hands
+the state back to `SysState_GamePaused` on the same tick the screen returns to
+InGame. A hook in the dispatch block would see `Game_StateSetNext`'s forced
+Gameplay sysState first and tick the world once. `Pc_PauseMenu_Reset` clears
+the return on MainLoadScreen / MainMenu, `Game_WarmBoot`, and any exit that
+leaves the pause. `options.c` gates `Game_TimerUpdate` while a return is
+pending, so the clear time does not run.
+
+**Fades.** The Hor+ gate in `MainLoop` held 4:3 for 300 ms after any 2D
+background screen and only let go early on a frame where the world was drawn.
+A frozen world is never drawn, so on the way back from Save / Options the fade
+darkened a 4:3 window while the presented frame filled the side bars. A
+presented freeze-frame now ends that hold too. While the fade is opaque, the
+UI pass keeps the gate's framing instead of narrowing to 4:3 for a menu state,
+which also removes one frame of fog-grey bars on gameplay -> Options. SAVE /
+LOAD / EXIT fade out like the game's own exits: the menu goes on confirm and
+SAVELOAD.BIN loads under the fade. EXIT -> Yes sets `SysFlag_DoWarmReset` only
+once the screen is black.
+
+**Sound.** The pause keeps vanilla's master-volume mute. Its menu cues key on
+with `PsyX_SPUAL_SetKeyOnMasterExempt`, which mixes those voices after master.
+It covers only key-ons from the game thread, so sequencer notes stay muted.
+Opened from the pause, Save / Load / Options keep the mute and arm the same
+exemption for their own cues (`Pc_PauseMenu_AwayUpdate`). Any exit other than
+back to the pause lifts the mute. Opened any other way, they are vanilla.
+
+**Title EXIT.** `MainMenuEntry_Exit` (a port row) now asks "QUIT THE GAME?"
+before `exit(0)`. The prompt is drawn with the rows' own `Gfx_String` path on
+the first row's place, and it holds the attract timer while open.

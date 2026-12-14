@@ -250,7 +250,13 @@ static int ParseName(const char* title, PackEntry* e)
         e->palMax  = 0;
     }
 
-    if (*p != '\0') return 0;
+    /* A trailing UNDERSCORE suffix is the upscaler's, not the dumper's: Upscayl
+     * writes "<name>_upscayl_4x_upscayl-standard-4x.png" and whoever built the
+     * pack renamed all but a few files back. Those few were dropped silently,
+     * since every field before this point parsed. Underscore only -- the dumper
+     * separates its own fields with '-', so this cannot swallow a real field or
+     * match a name the format never produced. */
+    if (*p != '\0' && *p != '_') return 0;
 
     return e->srcW != 0 && e->srcH != 0 && e->subW != 0 && e->subH != 0;
 }
@@ -508,10 +514,18 @@ static int Entry_CompareSrcHash(const void* a, const void* b)
  * runs before the first compose. Loose-file reads need no lock. */
 static SDL_mutex* g_zipMx = NULL;
 
+/* Whether the GPU takes BC7, sampled once in Scan_Once. The worker thread
+ * (TexPack_BuildCanvasThreaded) needs the answer but may not ask GL, so it is
+ * read here on the game thread and is immutable afterwards, like g_entries.
+ * Every Scan_Once caller is in the texture-load pipeline, after the GL
+ * context exists. */
+static int g_bptcOk = 0;
+
 static void Scan_Once(void)
 {
     if (g_scanned) return;
     g_scanned = 1;
+    g_bptcOk  = Dds_BptcSupported();
     if (g_zipMx == NULL) g_zipMx = SDL_CreateMutex();
 
     if (!g_PcConfig.texturePacks) return;
@@ -1049,6 +1063,48 @@ void TexPack_CacheInsertOwned(unsigned long long srcHash, unsigned long long pal
     }
 }
 
+/* 1 when a pack entry for this upload replaces any texel of the rectangle
+ * (native texels, inclusive). The same match rules as the compose below. */
+int TexPack_CoversRect(const unsigned char* pixels, int w16, int h,
+                       const unsigned short* clut, int clutCount, int bpp,
+                       int x0, int y0, int x1, int y1)
+{
+    unsigned long long srcHash, palHash;
+    int                palMax, i;
+
+    if (!TexPack_HasEntries())
+        return 0;
+    TexPack_ComposeKeys(pixels, w16, h, clut, clutCount, bpp, &srcHash, &palHash, &palMax);
+    for (i = Entry_LowerBound(srcHash); i < g_entryCount && g_entries[i].srcHash == srcHash; i++)
+    {
+        const PackEntry* e = &g_entries[i];
+
+        if (Mode_Bpp(e->mode) != bpp)
+            continue;
+        if (bpp != 16)
+        {
+            if (clut == NULL || clutCount <= 0)
+                continue;
+            if (e->palMin == 0 && e->palMax == palMax)
+            {
+                if (e->palHash != palHash)
+                    continue;
+            }
+            else
+            {
+                int n = (int)e->palMax - (int)e->palMin + 1;
+
+                if (n <= 0 || n > clutCount || XXH3_64bits(clut, (size_t)n * 2) != e->palHash)
+                    continue;
+            }
+        }
+        if ((int)e->offX <= x1 && (int)e->offX + (int)e->subW > x0 && (int)e->offY <= y1 &&
+            (int)e->offY + (int)e->subH > y0)
+            return 1;
+    }
+    return 0;
+}
+
 void TexPack_EnsureScanned(void)
 {
     Scan_Once();
@@ -1198,8 +1254,12 @@ int TexPack_BuildCanvasThreaded(const unsigned char* pixels, int w16, int h,
      * TexPack_LastComposeIsDds(); the upload site hands the file to Dds_Upload.
      * A partial or multi-entry .dds cannot take this path — the compositor has
      * to blit 32-bit pixels — so it falls through to the RGBA path below, where
-     * Entry_LoadImage decodes its BC7 blocks on the CPU. */
-    if (matchCount == 1 && g_entries[matches[0]].isDds)
+     * Entry_LoadImage decodes its BC7 blocks on the CPU.
+     *
+     * Only where the GPU has BPTC. Without it the upload site can only fail,
+     * which left every whole-cover .dds pack texture at its native art on iOS;
+     * falling through lets the compositor expand it like a partial cover. */
+    if (g_bptcOk && matchCount == 1 && g_entries[matches[0]].isDds)
     {
         const PackEntry* e = &g_entries[matches[0]];
         if (e->offX == 0 && e->offY == 0 &&
@@ -1284,12 +1344,42 @@ int TexPack_BuildCanvasThreaded(const unsigned char* pixels, int w16, int h,
     }
 
     {
-        static int s_composeLog = 0;
-        if (s_composeLog < 256)
+        /* One line per PAGE rather than per compose event. The old flat cap of
+         * 256 events was spent on the first room's churn -- the same handful of
+         * uploads recomposing -- so a log could not say which page a surface
+         * later in the session was drawn from, which is exactly what a "this
+         * texture looks wrong" report needs. Keyed on the upload hash, so a
+         * page recomposed fifty times still prints once.
+         *
+         * `cover` is what fraction of the page the pack actually replaces;
+         * overlap is not subtracted, so it reads high rather than low. The rest
+         * of the canvas is the original art nearest-upscaled, and a page in the
+         * low tens is mostly original with HD patches dropped into it. */
+        static unsigned long long s_loggedHash[512];
+        static int                s_loggedCount = 0;
+        int                       li, seen = 0;
+
+        for (li = 0; li < s_loggedCount; li++)
         {
-            SH_DBG("[TEXPACK] composed %dx%d for upload %016llX (%d sub-image%s, %dbpp)",
-                   canvasW, canvasH, srcHash, matchCount, matchCount == 1 ? "" : "s", bpp);
-            s_composeLog++;
+            if (s_loggedHash[li] == srcHash) { seen = 1; break; }
+        }
+        if (!seen && s_loggedCount < (int)(sizeof(s_loggedHash) / sizeof(s_loggedHash[0])))
+        {
+            long long covered = 0;
+            int       pct;
+
+            for (i = 0; i < matchCount; i++)
+            {
+                const PackEntry* e = &g_entries[matches[i]];
+                covered += (long long)e->subW * (long long)e->subH;
+            }
+            pct = (nativeW > 0 && h > 0) ? (int)((covered * 100) / ((long long)nativeW * h)) : 0;
+            if (pct > 100) pct = 100;
+
+            s_loggedHash[s_loggedCount++] = srcHash;
+            SH_DBG("[TEXPACK] composed %dx%d for upload %016llX (%d sub-image%s, %dbpp, native %dx%d, cover<=%d%%)",
+                   canvasW, canvasH, srcHash, matchCount, matchCount == 1 ? "" : "s", bpp,
+                   nativeW, h, pct);
         }
     }
 
