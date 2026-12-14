@@ -19,7 +19,10 @@
 
 #include <string>
 
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.System.h>
 #include <winrt/Windows.System.Profile.h>
+#include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
 #include <SDL2/SDL.h>
@@ -117,6 +120,53 @@ static void Uwp_UseWholeScreen(void)
     }
 }
 
+/* Windows hands F10 to a UWP app only as a system key, through the
+ * dispatcher's accelerator event, and SDL2's WinRT backend reads only the
+ * window's ordinary key events: the quick menu key never arrived. It is fed
+ * into SDL's key state and event queue as SDL would have done itself. */
+static void Uwp_SystemKey(SDL_Scancode sc, int down)
+{
+    Uint8*    ks = (Uint8*)SDL_GetKeyboardState(NULL);
+    SDL_Event e;
+
+    if (ks[sc] == (down ? 1 : 0))
+        return;
+    ks[sc] = down ? 1 : 0;
+    SDL_zero(e);
+    e.type                = down ? SDL_KEYDOWN : SDL_KEYUP;
+    e.key.timestamp       = SDL_GetTicks();
+    e.key.windowID        = SDL_GetKeyboardFocus() ? SDL_GetWindowID(SDL_GetKeyboardFocus()) : 0;
+    e.key.state           = down ? SDL_PRESSED : SDL_RELEASED;
+    e.key.keysym.scancode = sc;
+    e.key.keysym.sym      = SDL_GetKeyFromScancode(sc);
+    SDL_PushEvent(&e);
+}
+
+static void Uwp_HookSystemKeys(void)
+{
+    using namespace winrt::Windows::UI::Core;
+
+    try
+    {
+        CoreWindow::GetForCurrentThread().Dispatcher().AcceleratorKeyActivated(
+            [](CoreDispatcher const&, AcceleratorKeyEventArgs const& a)
+            {
+                const CoreAcceleratorKeyEventType t = a.EventType();
+
+                if ((t == CoreAcceleratorKeyEventType::SystemKeyDown ||
+                     t == CoreAcceleratorKeyEventType::SystemKeyUp) &&
+                    a.VirtualKey() == winrt::Windows::System::VirtualKey::F10)
+                {
+                    Uwp_SystemKey(SDL_SCANCODE_F10, t == CoreAcceleratorKeyEventType::SystemKeyDown);
+                    a.Handled(true);
+                }
+            });
+    }
+    catch (...)
+    {
+    }
+}
+
 /* 1 on an Xbox console (any model), 0 on a Windows PC. */
 extern "C" int Uwp_IsXbox(void)
 {
@@ -149,6 +199,7 @@ extern "C" int Uwp_EnterDataDir(void)
      * backs out of the app. It is Circle here; SDL marks the request handled. */
     SDL_SetHint(SDL_HINT_WINRT_HANDLE_BACK_BUTTON, "1");
     Uwp_UseWholeScreen();
+    Uwp_HookSystemKeys();
     s_localDir   = local;
     s_installDir = install ? install : L"";
 
