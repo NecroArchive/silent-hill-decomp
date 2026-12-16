@@ -68,6 +68,14 @@ int Pc_QuickSave_BossBlocks(void)
     return !g_PcConfig.quickSaveBoss && Pc_QuickSave_BossActive();
 }
 
+/* The opening (map0_s00, the foggy town up to the alley) has no save point in the
+ * original game. A save made there and loaded back soft-locked after the "Is that
+ * Cheryl?" scene (issue #250), and Continue from the title brought the lock back. */
+int Pc_QuickSave_IntroBlocks(void)
+{
+    return g_SavegamePtr->mapIdx == MapIdx_MAP0_S00;
+}
+
 void Pc_QuickSave_OpenSaveScreen(void)
 {
     SysWork_SavegameUpdatePlayer();
@@ -136,6 +144,8 @@ void Pc_QuickSaveLoadUpdate(void)
     {
         if (curSave && !prevSave && Pc_QuickSave_BossBlocks()) {
             SH_DBG_ECHO("Can't quick save during a boss fight");
+        } else if (curSave && !prevSave && Pc_QuickSave_IntroBlocks()) {
+            SH_DBG_ECHO("Can't save during the opening");
         } else if (curSave && !prevSave) {
             SH_DBG("[QUICK] opening save screen (%s)", g_PcConfig.keyQuickSave);
             Pc_QuickSave_OpenSaveScreen();

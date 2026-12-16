@@ -305,8 +305,9 @@ void GameState_InGame_Update(void) // 0x80038BD4
     {
         extern int g_PsxItemTakeActive;
         extern s32 Pc_WorldAnchorOfy(void);
+        extern s32 Pc_WorldAnchorOfx(void);
         g_PsxItemTakeActive = 0;
-        SetGeomOffset(0, Pc_WorldAnchorOfy());
+        SetGeomOffset(Pc_WorldAnchorOfx(), Pc_WorldAnchorOfy());
     }
 #endif
 

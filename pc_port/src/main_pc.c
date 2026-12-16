@@ -758,6 +758,8 @@ static void ParseArgs(int argc, char* argv[])
 }
 
 extern int (*g_PsyX_TextGlyphTest)(int tpage, int clut);
+extern int (*g_PsyX_TextPrimTest)(int tpage, int clut);
+extern int Font_IsTextPrim(int tpage, int clut);
 extern int Font_IsTextGlyphPrim(int tpage, int clut);
 extern int BootScreen_IsLogoPrim(int clut);
 
@@ -993,6 +995,10 @@ int main(int argc, char* argv[])
         g_PsxWorldVScale = g_PcConfig.worldVScale;
         g_PsxWorldVShift = g_PcConfig.worldVShift;
         g_PsxCutsceneVShift = g_PcConfig.cutsceneVShift;
+        {
+            extern float g_PsxCutsceneHShift;
+            g_PsxCutsceneHShift = g_PcConfig.cutsceneHShift;
+        }
     }
 
     /* Seed the FPS eye baseline from config so a player's saved head position
@@ -1206,6 +1212,8 @@ int main(int argc, char* argv[])
 
     /* Prims that stay point-sampled under the Menus filter (PsyX_GPU.cpp). */
     g_PsyX_TextGlyphTest = Pc_UnfilteredPrim;
+    /* The game's text, kept out of the post-process looks. */
+    g_PsyX_TextPrimTest = Font_IsTextPrim;
 
     /* Before PsyX_Initialise too: it decides whether the window may be
      * multisampled (the native target is scaled onto it by a blit). */
@@ -1363,6 +1371,7 @@ int main(int argc, char* argv[])
     /* Menus / 2D-only frames (g_PsxDitherSuppressed) get bilinear if enabled,
      * independent of the 3D psx_dither mode above. */
     g_cfg_menuFilter = g_PcConfig.menuFilter ? 1 : 0;
+    g_cfg_leftStickSensitivity = g_PcConfig.stickSensitivity;
     g_cfg_disableDpadMovement = 0; /* driven per-frame by gameplay state (game_main.c) so the D-pad still navigates menus */
     SH_LOG("Dithering: %s   Filtering: %s%s",
            g_cfg_psxDither ? "on" : "off",

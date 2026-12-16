@@ -84,6 +84,8 @@ public partial class Form1
     private static readonly Rectangle SimpleCrtRect      = new Rectangle(SimpleRight, 202, 240, 26);
     private static readonly Rectangle SimpleModeSimple   = new Rectangle(118, SimpleModeY, 110, 26);
     private static readonly Rectangle SimpleModeAdvanced = new Rectangle(236, SimpleModeY, 150, 26);
+    private static readonly Rectangle SimpleKofiRect     = new Rectangle(540, SimpleModeY, 170, 26);
+    private const string KofiUrl = "https://ko-fi.com/kushastronaut";
 
     /// <summary>Update settings for the view on screen: simple mode follows the
     /// realtime builds of the default repo without changing what Build Settings
@@ -257,6 +259,7 @@ public partial class Form1
         if (SimpleCrtRect.Contains(p))      return 13;
         if (SimpleModeSimple.Contains(p))   return 20;
         if (SimpleModeAdvanced.Contains(p)) return 21;
+        if (SimpleKofiRect.Contains(p))     return 30;
         return 0;
     }
 
@@ -287,6 +290,7 @@ public partial class Form1
         }
         else if (hit == 13) { _sCrt = !_sCrt; config.Set("post_process", _sCrt ? "1" : "0"); } // 1 = CRT
         else if (hit == 21) { SimpleSet(false, true); return; }
+        else if (hit == 30) { OpenKofi(); return; }
         else return;
         _simple.ContentChanged();
         SimpleSave();
@@ -394,6 +398,8 @@ public partial class Form1
             SimpleMark(g, SimpleModeAdvanced, true, false);
             SimpleOutlined(g, Loc.T("Advanced"), item, SimpleText,
                            new RectangleF(SimpleModeAdvanced.X + 28, SimpleModeAdvanced.Y + 1, 130, 22));
+            SimpleOutlined(g, "\u2665 " + Loc.T("Support on Ko-fi"), body, SimpleDim,
+                           new RectangleF(SimpleKofiRect.X, SimpleKofiRect.Y + 3, SimpleKofiRect.Width, 22));
         }
     }
 
