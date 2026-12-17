@@ -91,6 +91,7 @@ public partial class Form1 : Form
         InitializeComponent();
         this.Icon = SilentHillPC_Launcher.Properties.Resources.launchericon;
         comboPillarbox.SelectedIndexChanged += (s, e) => RefreshDitherChoices();
+        comboRayTracing.SelectedIndexChanged += comboRayTracing_SelectedIndexChanged;
         comboDithering.SelectedIndexChanged += (s, e) =>
         {
             var c = comboDithering.SelectedItem as DitherChoice;
@@ -460,7 +461,7 @@ public partial class Form1 : Form
         // "はい"/"いいえ" and "Nein" are wider than "Yes"/"No", and each of these
         // sits at the end of its row with free space to the right.
         foreach (var r in new[] { radioVsyncYes, radioVsyncNo, radioDecalsYes, radioDecalsNo, radioPreloadYes, radioPreloadNo,
-                                  pgxpYes, pgxpNo, loggingYes, loggingNo, consoleYes, consoleNo })
+                                  pgxpYes, pgxpNo, loggingYes, loggingNo })
             r.AutoSize = true;
 
         Loc.LocalizeItems(comboGameLang);
@@ -476,6 +477,9 @@ public partial class Form1 : Form
         Loc.LocalizeItems(comboFlash);
         Loc.LocalizeItems(comboLineGap);
         Loc.LocalizeItems(comboAudioOut);
+        _rtLoading = true;
+        Loc.LocalizeItems(comboRayTracing);
+        _rtLoading = false;
         Loc.LocalizeItems(comboRender);
         Loc.LocalizeItems(comboMinimap);
         Loc.LocalizeItems(comboDisc);
@@ -1082,12 +1086,13 @@ public partial class Form1 : Form
         Set(loggingYes,    loggingTip);
         Set(loggingNo,     loggingTip);
 
-        const string consoleTip =
-            "Open a separate console window with live debug output.\n" +
-            "Optional: with debug controls on, hold ~ in-game for the built-in console.";
-        Set(consoleLabel,  consoleTip);
-        Set(consoleYes,    consoleTip);
-        Set(consoleNo,     consoleTip);
+        const string rtTip =
+            "Ray-traced shadows, reflections and ambient occlusion, with bounce light from High up.\n" +
+            "Each step sets the game's Ray Tracing options together; change them in game from the\n" +
+            "quick menu's Ray Tracing page. Custom: what was set in game matches none of the steps.\n" +
+            "Needs a GPU with ray tracing and the OpenGL renderer.";
+        Set(lblRayTracing,   rtTip);
+        Set(comboRayTracing, rtTip);
 
         const string aaTip =
             "MSAA: smooths jagged 3D edges; higher costs more GPU.\n" +
@@ -1456,14 +1461,9 @@ public partial class Form1 : Form
         loggingYes.Checked = config.Get("enable_debug_log", "0") == "1";
         loggingNo.Checked = !loggingYes.Checked;
 
-        // External console: Yes = external window (show_console=1). The in-game
-        // overlay is toggleable with ~, so the legacy ingame/both modes (2/3)
-        // also count as "external on" here; SaveConfig collapses to 1/0.
-        int consoleMode;
-        if (!int.TryParse(config.Get("show_console", "0"), out consoleMode) || consoleMode < 0 || consoleMode > 3)
-            consoleMode = 0;
-        consoleYes.Checked = (consoleMode == 1 || consoleMode == 3);
-        consoleNo.Checked = !consoleYes.Checked;
+        _rtLoading = true;
+        comboRayTracing.SelectedIndex = RtDetect();
+        _rtLoading = false;
 
         // PGXP — sub-pixel-precision GTE coords + perspective-correct textures.
         // WORK IN PROGRESS — defaults off until prim emit sites are migrated.
@@ -1753,9 +1753,7 @@ public partial class Form1 : Form
         // enable debug logging
         config.Set("enable_debug_log", loggingYes.Checked ? "1" : "0");
 
-        // External console: Yes = external window (1), No = off (0). The in-game
-        // console stays togglable with ~ regardless of this setting.
-        config.Set("show_console", consoleYes.Checked ? "1" : "0");
+        RtSave();
 
         // PGXP toggle (work-in-progress)
         config.Set("use_pgxp", pgxpYes.Checked ? "1" : "0");
@@ -1768,12 +1766,15 @@ public partial class Form1 : Form
          * leaving it alone keeps it from overriding these two on the next boot. */
         if (comboFiltering.SelectedIndex >= 0)
             config.Set("texture_filter", comboFiltering.SelectedIndex.ToString());
-        /* The choice, not what the list shows: under Native (PSX) the list
-         * shrinks to Native, and moving back to a resolution should find the
-         * choice still there. Off leaves dither_resolution for the next On. */
-        config.Set("dithering", _ditherWanted == DitherOff ? "0" : "1");
-        if (_ditherWanted != DitherOff)
-            config.Set("dither_resolution", _ditherWanted.ToString());
+        /* The choice, so a height past the view's size survives a later
+         * resolution change. Native (PSX) on screen is saved as Native: under
+         * the Native (PSX) resolution the list falls back to it, and the game
+         * would otherwise show the remembered height as the view's own size. */
+        var ditherShown = comboDithering.SelectedItem as DitherChoice;
+        int ditherSave = (ditherShown != null && ditherShown.Value == 0) ? 0 : _ditherWanted;
+        config.Set("dithering", ditherSave == DitherOff ? "0" : "1");
+        if (ditherSave != DitherOff)
+            config.Set("dither_resolution", ditherSave.ToString());
         if (comboScaling.SelectedIndex >= 0)
             config.Set("scaling", comboScaling.SelectedIndex.ToString());
         config.Set("menu_filter", checkBox1.Checked ? "1" : "0");
@@ -2835,9 +2836,70 @@ public partial class Form1 : Form
 
     }
 
-    private void consoleLabel_Click(object sender, EventArgs e)
-    {
+    /* Ray Tracing: the quick menu's Ray Tracing page set together. The ray
+     * counts are the game's Quality steps (pc_rt.c s_rtQuality: half size,
+     * shadow, occlusion and bounce rays); Medium is the game's Normal. The
+     * effects follow the RT presets, bounce light from High up. Strengths
+     * and frame blending stay the player's. Settings changed in game that
+     * match no step read as Custom, and Custom writes nothing. */
+    private const int RtCustom = 5;
+    private static readonly int[,] RtRays = { { 1, 1, 2, 1 }, { 1, 2, 3, 1 }, { 0, 4, 4, 2 }, { 0, 8, 8, 4 } };
+    private bool _rtLoading;
 
+    private int RtInt(string key, int fallback)
+    {
+        int v;
+        return int.TryParse(config.Get(key, fallback.ToString()), out v) ? v : fallback;
+    }
+
+    private int RtDetect()
+    {
+        // A config from before the switch existed: shadows on meant on.
+        if (config.Get("ray_tracing", config.Get("rt_shadows", "0")) != "1")
+            return 0;
+        bool three = config.Get("rt_shadows", "0") == "1" && config.Get("rt_reflections", "0") == "1" && config.Get("rt_ao", "0") == "1";
+        bool gi    = config.Get("rt_gi", "0") == "1";
+        int half = RtInt("rt_half_resolution", 0) != 0 ? 1 : 0;
+        int sh = RtInt("rt_shadow_samples", 4), ao = RtInt("rt_ao_samples", 4), gr = RtInt("rt_gi_samples", 2);
+        for (int q = 0; q < 4; q++)
+            if (three && gi == (q >= 2) && half == RtRays[q, 0] && sh == RtRays[q, 1] && ao == RtRays[q, 2] && gr == RtRays[q, 3])
+                return q + 1;
+        return RtCustom;
+    }
+
+    private void RtSave()
+    {
+        int sel = comboRayTracing.SelectedIndex;
+        if (sel == 0)
+        {
+            config.Set("ray_tracing", "0");
+            return;
+        }
+        if (sel < 1 || sel > 4)
+            return;
+        int q = sel - 1;
+        config.Set("ray_tracing", "1");
+        config.Set("rt_shadows", "1");
+        config.Set("rt_reflections", "1");
+        config.Set("rt_ao", "1");
+        config.Set("rt_gi", q >= 2 ? "1" : "0");
+        config.Set("rt_half_resolution", RtRays[q, 0].ToString());
+        config.Set("rt_shadow_samples", RtRays[q, 1].ToString());
+        config.Set("rt_ao_samples", RtRays[q, 2].ToString());
+        config.Set("rt_gi_samples", RtRays[q, 3].ToString());
+    }
+
+    /* The tracer needs PGXP's positions and the OpenGL renderer, as the game's
+     * own switch turns them on (Pc_Rt_SetMaster). */
+    private void comboRayTracing_SelectedIndexChanged(object sender, EventArgs e)
+    {
+        int sel = comboRayTracing.SelectedIndex;
+        if (_rtLoading || sel < 1 || sel > 4)
+            return;
+        pgxpYes.Checked = true;
+        int gl = Array.IndexOf(RendererValues, "gl");
+        if (gl >= 0 && gl < comboRender.Items.Count)
+            comboRender.SelectedIndex = gl;
     }
 
     private void btnControls_Click(object sender, EventArgs e)
