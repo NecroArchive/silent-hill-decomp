@@ -103,11 +103,9 @@ public partial class Form1 : Form
         SetupTooltips();
         SetupLanguageButton();
         SimpleInit();
-        trackFog.ValueChanged += (s, e) => UpdateFogValueLabel();
-        // On release, not while dragging, and never from LoadConfig setting
-        // the slider.
-        trackFog.MouseUp += (s, e) => AskPgxpForDistantWorld();
-        trackFog.KeyUp   += (s, e) => AskPgxpForDistantWorld();
+        // From the player's own change only, never from LoadConfig.
+        comboFog.SelectedIndexChanged += comboFog_SelectedIndexChanged;
+        chkWorldVis.CheckedChanged    += chkWorldVis_CheckedChanged;
         this.Shown += (s, e) =>
         {
             CleanupOldFiles();
@@ -479,6 +477,9 @@ public partial class Form1 : Form
         Loc.LocalizeItems(comboAudioOut);
         _rtLoading = true;
         Loc.LocalizeItems(comboRayTracing);
+        _fogLoading = true;
+        Loc.LocalizeItems(comboFog);
+        _fogLoading = false;
         _rtLoading = false;
         Loc.LocalizeItems(comboRender);
         Loc.LocalizeItems(comboMinimap);
@@ -1122,13 +1123,22 @@ public partial class Form1 : Form
         Set(comboFlash, flashTip);
 
         const string fogTip =
-            "How far you can see through the fog. The default (1.00) is the classic game.\n" +
-            "Anything below 1.00 lets you see the world beyond the fog: the whole town is\n" +
-            "drawn out to the horizon. Below about 0.70 the fog has only a minimal effect.\n" +
-            "Also in game: F10 > Graphics.";
-        Set(lblFog, fogTip);
-        Set(trackFog, fogTip);
-        Set(lblFogValue, fogTip);
+            "Original: the game's own fog.\n" +
+            "Volumetric + Original: a volumetric haze on top of the game's fog, so the\n" +
+            "distance still fades out as in the original. Turns Vis off.\n" +
+            "Volumetric: the volumetric fog replaces the game's fog by day and the whole\n" +
+            "town is drawn behind it. Turns Vis on.\n" +
+            "Fog strength, volumetric intensity and night fog can be fine-tuned in game\n" +
+            "(F10 quick menu).";
+        Set(lblFogMode, fogTip);
+        Set(comboFog,   fogTip);
+        const string visTip =
+            "World Visibility: draw the whole town out to the horizon instead of stopping\n" +
+            "where the fog hides it, so the world beyond the fog is really there.\n" +
+            "On with Volumetric, off with Volumetric + Original.\n" +
+            "How far it reaches (Full or a set distance) can be changed in game\n" +
+            "(F10 quick menu).";
+        Set(chkWorldVis, visTip);
 
         const string lineGapTip =
             "Emulates the PlayStation's wait before each spoken line.\n" +
@@ -1573,16 +1583,14 @@ public partial class Form1 : Form
             comboLineGap.SelectedIndex = _lineGapLoadedIdx;
         }
 
-        // fog_strength, snapped to the slider's 0.05 steps. A value the slider
-        // cannot show (set in game above 1.20) stays in the file unless moved.
-        {
-            float fs;
-            if (!float.TryParse(config.Get("fog_strength", "1.00"), System.Globalization.NumberStyles.Float,
-                                System.Globalization.CultureInfo.InvariantCulture, out fs)) fs = 1.00f;
-            _fogLoadedStep = Math.Max(trackFog.Minimum, Math.Min(trackFog.Maximum, (int)Math.Round(fs / FogStep)));
-            trackFog.Value = _fogLoadedStep;
-            UpdateFogValueLabel();
-        }
+        // Fog and World Visibility, from what the game uses when a key is
+        // missing (vol_fog off, world_visibility on). Nothing is written back
+        // unless the player changes one, so values set in game stay.
+        _fogLoading = true;
+        chkWorldVis.Checked = config.Get("world_visibility", "1").Trim() != "0";
+        comboFog.SelectedIndex = config.Get("vol_fog", "0").Trim() == "1" ? (chkWorldVis.Checked ? FogVol : FogVolOrig) : FogOrig;
+        _fogLoading = false;
+        _fogTouched = _visTouched = false;
 
         // Audio output (speaker layout): auto = OpenAL detects the system
         // layout. With rears active the game pans SFX on the full circle and
@@ -1810,8 +1818,10 @@ public partial class Form1 : Form
             (comboLineGap.SelectedIndex != _lineGapLoadedIdx || config.Get("cutscene_line_gap_ms", "") == ""))
             config.Set("cutscene_line_gap_ms", LineGapValues[comboLineGap.SelectedIndex].ToString());
 
-        if (trackFog.Value != _fogLoadedStep)
-            config.Set("fog_strength", (trackFog.Value * FogStep).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+        if (_fogTouched)
+            config.Set("vol_fog", comboFog.SelectedIndex == FogOrig ? "0" : "1");
+        if (_visTouched)
+            config.Set("world_visibility", chkWorldVis.Checked ? "1" : "0");
 
         // Audio output dropdown -> audio_output string id.
         if (comboAudioOut.SelectedIndex >= 0)
@@ -1860,17 +1870,43 @@ public partial class Form1 : Form
     // Dropdown index -> audio_output config id (matches the game's parser).
     private static readonly string[] AudioOutputIds = { "auto", "stereo", "quad", "51", "71", "hrtf" };
 
-    // Fog/World Visibility slider -> fog_strength. Capped at 1.20 rather than
-    // the game's 2.0: past that the town is already fully fogged out.
-    private const float FogStep = 0.05f;
-    private int _fogLoadedStep = 22;
+    /* Fog dropdown and Vis (world_visibility). The game decides whether the
+     * volumetric fog replaces its own outdoors by day from World Visibility
+     * (pc_volfog.c takeover): with the town drawn out to the horizon it does,
+     * without it the two are layered so the distance still fades. So the two
+     * controls move together: Volumetric means Vis on, Volumetric + Original
+     * means Vis off. Only with Original does Vis stand alone. */
+    private const int FogOrig = 0, FogVolOrig = 1, FogVol = 2;
+    private bool _fogLoading, _fogTouched, _visTouched;
+
+    private void comboFog_SelectedIndexChanged(object sender, EventArgs e)
+    {
+        if (_fogLoading) return;
+        _fogTouched = true;
+        _fogLoading = true;
+        if (comboFog.SelectedIndex == FogVol && !chkWorldVis.Checked)        { chkWorldVis.Checked = true;  _visTouched = true; }
+        else if (comboFog.SelectedIndex == FogVolOrig && chkWorldVis.Checked) { chkWorldVis.Checked = false; _visTouched = true; }
+        _fogLoading = false;
+        if (chkWorldVis.Checked && comboFog.SelectedIndex == FogVol) AskPgxpForDistantWorld();
+    }
+
+    private void chkWorldVis_CheckedChanged(object sender, EventArgs e)
+    {
+        if (_fogLoading) return;
+        _visTouched = true;
+        _fogLoading = true;
+        if (comboFog.SelectedIndex == FogVol && !chkWorldVis.Checked)        { comboFog.SelectedIndex = FogVolOrig; _fogTouched = true; }
+        else if (comboFog.SelectedIndex == FogVolOrig && chkWorldVis.Checked) { comboFog.SelectedIndex = FogVol;     _fogTouched = true; }
+        _fogLoading = false;
+        if (chkWorldVis.Checked) AskPgxpForDistantWorld();
+    }
 
     // A "No" holds until the launcher is closed; "Do Not Ask Again" is saved.
     private static bool s_pgxpFogDeclined;
 
     private void AskPgxpForDistantWorld()
     {
-        if (trackFog.Value * FogStep >= 0.999f || pgxpYes.Checked || s_pgxpFogDeclined)
+        if (pgxpYes.Checked || s_pgxpFogDeclined)
             return;
         if (config.Get("launcher_warn_pgxp_fog", "1").Trim() == "0")
             return;
@@ -1893,11 +1929,6 @@ public partial class Form1 : Form
                     break;
             }
         }
-    }
-
-    private void UpdateFogValueLabel()
-    {
-        lblFogValue.Text = (trackFog.Value * FogStep).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
     }
 
     // Dialog Pause dropdown -> cutscene_line_gap_ms (CD seek before each voice
@@ -2838,7 +2869,7 @@ public partial class Form1 : Form
 
     /* Ray Tracing: the quick menu's Ray Tracing page set together. The ray
      * counts are the game's Quality steps (pc_rt.c s_rtQuality: half size,
-     * shadow, occlusion and bounce rays); Medium is the game's Normal. The
+     * shadow, occlusion and bounce rays), named as in game. The
      * effects follow the RT presets, bounce light from High up. Strengths
      * and frame blending stay the player's. Settings changed in game that
      * match no step read as Custom, and Custom writes nothing. */

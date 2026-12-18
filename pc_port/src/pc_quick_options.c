@@ -81,7 +81,8 @@ enum { QO_X_SHADOW = 0, QO_X_SPEAKERS, QO_X_BGM, QO_X_SFX,
        QO_X_CROSSHAIRMELEE, QO_X_AUTORELOAD, QO_X_WORLDVIS, QO_X_FLASHAIM,
        QO_X_PRESET, QO_X_SDITHER, QO_X_CFGMODE, QO_X_RES, QO_X_BUTTONSPRINT, QO_X_PGXPSNOW,
        QO_X_RTDENOISE, QO_X_VOLFOG, QO_X_VOLFOGDENS, QO_X_LETTERBOX,
-       QO_X_VOLFOGIN, QO_X_VOLFOGNIGHT, QO_X_VOLFOGNDENS, QO_X_CUTHSHIFT };
+       QO_X_VOLFOGIN, QO_X_VOLFOGNIGHT, QO_X_VOLFOGNDENS, QO_X_CUTHSHIFT, QO_X_AMMOCOUNTER,
+       QO_X_TURN2D, QO_X_VOLFOGWAKE, QO_X_TURN2DSMOOTH };
 extern const char* PcOpt_QuickExtraLabel(int which, char* buf, int bufsz);
 extern void        PcOpt_QuickExtraAdjust(int which, int dir);
 extern void        PcOpt_QuickViewReset(int mode);
@@ -155,6 +156,7 @@ static const QoRowDef s_pageGfx1b[] = {
     { ROW_EXTRA, NULL, QO_X_WORLDVIS,       "World Visibility" },  /* fog below 1.0 only: qo_gfx1b_page */
     { ROW_EXTRA, NULL, QO_X_VOLFOG,         "Volumetric Fog" },  /* where it can run: qo_gfx1b_page */
     { ROW_EXTRA, NULL, QO_X_VOLFOGDENS,     "Volumetric Fog Intensity" },
+    { ROW_EXTRA, NULL, QO_X_VOLFOGWAKE,     "Harry Parts the Fog" },  /* fog on only */
     { ROW_EXTRA, NULL, QO_X_VOLFOGNIGHT,    "Volumetric Fog at Night" },  /* fog on only: qo_gfx1b_page */
     { ROW_EXTRA, NULL, QO_X_VOLFOGNDENS,    "Night Fog Intensity" },      /* and night on */
     { ROW_OPT,   "bullet_decals",        0, NULL },
@@ -188,6 +190,7 @@ static const QoRowDef s_pageFogSimple[] = {
     { ROW_EXTRA, NULL, QO_X_WORLDVIS,       "World Visibility" },
     { ROW_EXTRA, NULL, QO_X_VOLFOG,         "Volumetric Fog" },
     { ROW_EXTRA, NULL, QO_X_VOLFOGDENS,     "Volumetric Fog Intensity" },
+    { ROW_EXTRA, NULL, QO_X_VOLFOGWAKE,     "Harry Parts the Fog" },  /* fog on only */
     { ROW_EXTRA, NULL, QO_X_VOLFOGNIGHT,    "Volumetric Fog at Night" },
     { ROW_EXTRA, NULL, QO_X_VOLFOGNDENS,    "Night Fog Intensity" },
     QO_NAV_ROW,
@@ -239,6 +242,7 @@ static const QoRowDef s_pageHud[] = {
      * does not get one, that page keeps its slack for the next HUD setting. */
     { ROW_EXTRA, NULL, QO_X_CROSSHAIRSTYLE,  "Crosshair Style" },
     { ROW_EXTRA, NULL, QO_X_CROSSHAIRMELEE,  "Hide Crosshair for Melee" },
+    { ROW_EXTRA, NULL, QO_X_AMMOCOUNTER,     "Ammo Counter" },
     { ROW_OPT,   "low_health_glow",      0, NULL },
     { ROW_EXTRA, NULL, QO_X_LETTERBOX,       "Cutscene Letterbox" },
     QO_NAV_ROW,
@@ -260,6 +264,8 @@ static const QoRowDef s_pageAudio[] = {
  * bottom, where Reset View Settings sits on the View page. */
 static const QoRowDef s_pageControls[] = {
     { ROW_OPT,   "control_2d",             0, NULL },
+    { ROW_EXTRA, NULL, QO_X_TURN2D,          "2D Turn Speed" },  /* 2D on, snap off: qo_controls_page */
+    { ROW_EXTRA, NULL, QO_X_TURN2DSMOOTH,    "2D Turn Smoothing" },
     { ROW_OPT,   "mouse_sensitivity",      0, NULL },
     { ROW_OPT,   "controller_sensitivity", 0, NULL },
     { ROW_OPT,   "invert_mouse_y",         0, NULL },
@@ -481,7 +487,8 @@ static const QoRowDef* qo_fog_rows(const QoRowDef* src, int srcCount, QoRowDef* 
             continue;
         if (r->kind == ROW_EXTRA && (r->extra == QO_X_VOLFOG || r->extra == QO_X_VOLFOGDENS) && !vf)
             continue;
-        if (r->kind == ROW_EXTRA && (r->extra == QO_X_VOLFOGNIGHT || r->extra == QO_X_VOLFOGNDENS) && !vfOn)
+        if (r->kind == ROW_EXTRA && (r->extra == QO_X_VOLFOGNIGHT || r->extra == QO_X_VOLFOGNDENS ||
+                                     r->extra == QO_X_VOLFOGWAKE) && !vfOn)
             continue;
         if (r->kind == ROW_EXTRA && r->extra == QO_X_VOLFOGNDENS && !g_PcConfig.volFogNight)
             continue;
@@ -504,6 +511,32 @@ static const QoRowDef* qo_gfx1b_page(int* count)
     if (g_PcConfig.simpleMode)
         return qo_fog_rows(s_pageFogSimple, (int)(sizeof(s_pageFogSimple) / sizeof(s_pageFogSimple[0])), s_simple, count);
     return qo_fog_rows(s_pageGfx1b, (int)(sizeof(s_pageGfx1b) / sizeof(s_pageGfx1b[0])), s_rows, count);
+}
+
+static int qo_held_step(void);
+
+/* The 2D turn rows only do something under 2D control. */
+static const QoRowDef* qo_controls_page(int* count)
+{
+    static QoRowDef s_rows[sizeof(s_pageControls) / sizeof(s_pageControls[0])];
+    static int      s_lastShow = -1;
+    const int       show = g_PcConfig.control2d;
+    int             i, n = 0;
+
+    for (i = 0; i < (int)(sizeof(s_pageControls) / sizeof(s_pageControls[0])); i++)
+    {
+        if (s_pageControls[i].kind == ROW_EXTRA &&
+            (s_pageControls[i].extra == QO_X_TURN2D || s_pageControls[i].extra == QO_X_TURN2DSMOOTH) && !show)
+            continue;
+        s_rows[n++] = s_pageControls[i];
+    }
+    if (show != s_lastShow)
+    {
+        s_lastShow      = show;
+        s_viewRowsDirty = 1;
+    }
+    *count = n;
+    return s_rows;
 }
 
 /* PGXP Affects Snow means nothing with PGXP off, so the page drops the row then. */
@@ -631,7 +664,7 @@ static const QoRowDef* qo_page_rows(int page, int* count)
         case QO_PG_CHEATS2:  return qo_cheat_page(PC_CHEATS_PAGE_CHEATS, 1, count);
         case QO_PG_DEBUG1:   return qo_cheat_page(PC_CHEATS_PAGE_DEBUG,  0, count);
         case QO_PG_DEBUG2:   return qo_cheat_page(PC_CHEATS_PAGE_DEBUG,  1, count);
-        case QO_PG_CONTROLS: return QO_TABLE(s_pageControls);
+        case QO_PG_CONTROLS: return qo_controls_page(count);
         default:             return QO_TABLE(s_pageGfx1);
     }
 }
@@ -1861,6 +1894,8 @@ static void qo_activate(const QoRowDef* r, int dir)
                 PcConfig_SaveKeyValues(&key, &value, 1);
             } else if (r->extra >= QO_X_SHADER && r->extra < QO_X_SHADER + PC_SHADER_ROWS) {
                 PcShaderLooks_RowAdjust(r->extra - QO_X_SHADER, dir);
+            } else if (r->extra == QO_X_TURN2D || r->extra == QO_X_TURN2DSMOOTH) {
+                PcOpt_QuickExtraAdjust(r->extra, dir * qo_held_step());
             } else {
                 PcOpt_QuickExtraAdjust(r->extra, dir);
                 /* The other mode's Graphics page has other rows. */
@@ -1883,16 +1918,21 @@ static void qo_activate(const QoRowDef* r, int dir)
  * uncapped frame rate a held arrow stepped every few milliseconds. */
 #define QO_REPEAT_FIRST_MS 380u
 #define QO_REPEAT_MS       85u
+/* How long the left or right being repeated has been held, for rows whose step
+ * grows the longer it is held (qo_held_step). */
+static Uint32 s_lrHeldMs;
 static int qo_repeat(int idx, int held)
 {
     static int    s_wasHeld[4];
     static Uint32 s_nextAt[4];
+    static Uint32 s_since[4];
     Uint32 now = SDL_GetTicks();
     int fire = 0;
 
     if (held && !s_wasHeld[idx])
     {
         fire = 1;
+        s_since[idx]  = now;
         s_nextAt[idx] = now + QO_REPEAT_FIRST_MS;
     }
     else if (held && (Sint32)(now - s_nextAt[idx]) >= 0)
@@ -1900,8 +1940,20 @@ static int qo_repeat(int idx, int held)
         fire = 1;
         s_nextAt[idx] = now + QO_REPEAT_MS;
     }
+    if (idx >= 2 && !held && s_wasHeld[idx])
+        s_lrHeldMs = 0;
     s_wasHeld[idx] = held;
+    if (fire && idx >= 2)
+        s_lrHeldMs = now - s_since[idx];
     return fire;
+}
+
+/* One at a time for fine tuning, then faster the longer the arrow is held. */
+static int qo_held_step(void)
+{
+    if (s_lrHeldMs < 1200u) return 1;
+    if (s_lrHeldMs < 2400u) return 5;
+    return 10;
 }
 
 /* Keyboard counts as the mouse side: its arrows are not the D-pad the icons

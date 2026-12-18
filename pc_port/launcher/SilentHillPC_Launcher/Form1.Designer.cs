@@ -65,9 +65,6 @@ partial class Form1
     private ComboBox comboTone;
     private Label flashLabel;
     private ComboBox comboFlash;
-    private Label lblFog;
-    private TrackBar trackFog;
-    private Label lblFogValue;
     private Label lblLineGap;
     private ComboBox comboLineGap;
     private Label regionLabel;
@@ -78,6 +75,9 @@ partial class Form1
     private ComboBox comboAudioOut;
     private Label lblRayTracing;
     private ComboBox comboRayTracing;
+    private Label lblFogMode;
+    private ComboBox comboFog;
+    private CheckBox chkWorldVis;
 
 
 
@@ -151,6 +151,9 @@ partial class Form1
             this.comboAudioOut = new System.Windows.Forms.ComboBox();
             this.lblRayTracing = new System.Windows.Forms.Label();
             this.comboRayTracing = new System.Windows.Forms.ComboBox();
+            this.lblFogMode = new System.Windows.Forms.Label();
+            this.comboFog = new System.Windows.Forms.ComboBox();
+            this.chkWorldVis = new System.Windows.Forms.CheckBox();
             this.btnControls = new System.Windows.Forms.Button();
             this.btnBuildSettings = new System.Windows.Forms.Button();
             this.downloadBuild = new System.Windows.Forms.Button();
@@ -173,9 +176,6 @@ partial class Form1
             this.lblRender = new System.Windows.Forms.Label();
             this.lblShadow = new System.Windows.Forms.Label();
             this.comboShadow = new System.Windows.Forms.ComboBox();
-            this.lblFog = new System.Windows.Forms.Label();
-            this.trackFog = new System.Windows.Forms.TrackBar();
-            this.lblFogValue = new System.Windows.Forms.Label();
             this.lblLineGap = new System.Windows.Forms.Label();
             this.comboLineGap = new System.Windows.Forms.ComboBox();
             this.lblMinimap = new System.Windows.Forms.Label();
@@ -188,7 +188,6 @@ partial class Form1
             ((System.ComponentModel.ISupportInitialize)(this.banner)).BeginInit();
             this.pgxpPanel.SuspendLayout();
             this.loggingPanel.SuspendLayout();
-            ((System.ComponentModel.ISupportInitialize)(this.trackFog)).BeginInit();
             this.SuspendLayout();
             // 
             // comboFullscreen
@@ -340,7 +339,7 @@ partial class Form1
             this.btnManager.BackgroundImageLayout = System.Windows.Forms.ImageLayout.Zoom;
             this.btnManager.FlatAppearance.BorderSize = 0;
             this.btnManager.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
-            this.btnManager.Location = new System.Drawing.Point(246, 406);
+            this.btnManager.Location = new System.Drawing.Point(246, 436);
             this.btnManager.Name = "btnManager";
             this.btnManager.Size = new System.Drawing.Size(203, 49);
             this.btnManager.TabIndex = 11;
@@ -353,7 +352,7 @@ partial class Form1
             // btnPlay
             // 
             this.btnPlay.Font = new System.Drawing.Font("Microsoft Sans Serif", 8.25F, System.Drawing.FontStyle.Bold, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
-            this.btnPlay.Location = new System.Drawing.Point(352, 521);
+            this.btnPlay.Location = new System.Drawing.Point(352, 551);
             this.btnPlay.Name = "btnPlay";
             this.btnPlay.Size = new System.Drawing.Size(97, 23);
             this.btnPlay.TabIndex = 12;
@@ -362,7 +361,7 @@ partial class Form1
             // 
             // btnUpdate
             // 
-            this.btnUpdate.Location = new System.Drawing.Point(244, 464);
+            this.btnUpdate.Location = new System.Drawing.Point(244, 494);
             this.btnUpdate.Name = "btnUpdate";
             this.btnUpdate.Size = new System.Drawing.Size(104, 23);
             this.btnUpdate.TabIndex = 13;
@@ -372,7 +371,7 @@ partial class Form1
             // 
             // btnChangelog
             // 
-            this.btnChangelog.Location = new System.Drawing.Point(244, 493);
+            this.btnChangelog.Location = new System.Drawing.Point(244, 523);
             this.btnChangelog.Name = "btnChangelog";
             this.btnChangelog.Size = new System.Drawing.Size(104, 23);
             this.btnChangelog.TabIndex = 16;
@@ -795,6 +794,39 @@ partial class Form1
             this.comboRayTracing.Size = new System.Drawing.Size(138, 21);
             this.comboRayTracing.TabIndex = 125;
             // 
+            // lblFogMode
+            // 
+            this.lblFogMode.AutoSize = true;
+            this.lblFogMode.Location = new System.Drawing.Point(236, 411);
+            this.lblFogMode.Name = "lblFogMode";
+            this.lblFogMode.Size = new System.Drawing.Size(28, 13);
+            this.lblFogMode.TabIndex = 126;
+            this.lblFogMode.Text = "Fog:";
+            // 
+            // comboFog
+            // 
+            this.comboFog.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.comboFog.DropDownWidth = 150;
+            this.comboFog.FormattingEnabled = true;
+            this.comboFog.Items.AddRange(new object[] {
+            "Original",
+            "Volumetric + Original",
+            "Volumetric"});
+            this.comboFog.Location = new System.Drawing.Point(270, 407);
+            this.comboFog.Name = "comboFog";
+            this.comboFog.Size = new System.Drawing.Size(130, 21);
+            this.comboFog.TabIndex = 127;
+            // 
+            // chkWorldVis
+            // 
+            this.chkWorldVis.AutoSize = true;
+            this.chkWorldVis.Location = new System.Drawing.Point(405, 409);
+            this.chkWorldVis.Name = "chkWorldVis";
+            this.chkWorldVis.Size = new System.Drawing.Size(42, 17);
+            this.chkWorldVis.TabIndex = 128;
+            this.chkWorldVis.Text = "Vis";
+            this.chkWorldVis.UseVisualStyleBackColor = true;
+            // 
             // audioLabel
             // 
             this.audioLabel.AutoSize = true;
@@ -822,7 +854,7 @@ partial class Form1
             // 
             // btnControls
             // 
-            this.btnControls.Location = new System.Drawing.Point(353, 464);
+            this.btnControls.Location = new System.Drawing.Point(353, 494);
             this.btnControls.Name = "btnControls";
             this.btnControls.Size = new System.Drawing.Size(97, 23);
             this.btnControls.TabIndex = 50;
@@ -832,7 +864,7 @@ partial class Form1
             // 
             // btnBuildSettings
             // 
-            this.btnBuildSettings.Location = new System.Drawing.Point(352, 493);
+            this.btnBuildSettings.Location = new System.Drawing.Point(352, 523);
             this.btnBuildSettings.Name = "btnBuildSettings";
             this.btnBuildSettings.Size = new System.Drawing.Size(98, 23);
             this.btnBuildSettings.TabIndex = 51;
@@ -842,7 +874,7 @@ partial class Form1
             // 
             // downloadBuild
             // 
-            this.downloadBuild.Location = new System.Drawing.Point(243, 521);
+            this.downloadBuild.Location = new System.Drawing.Point(243, 551);
             this.downloadBuild.Name = "downloadBuild";
             this.downloadBuild.Size = new System.Drawing.Size(104, 23);
             this.downloadBuild.TabIndex = 52;
@@ -883,7 +915,7 @@ partial class Form1
             // comboRefresh
             // 
             this.comboRefresh.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-            this.comboRefresh.Location = new System.Drawing.Point(296, 409);
+            this.comboRefresh.Location = new System.Drawing.Point(296, 439);
             this.comboRefresh.Name = "comboRefresh";
             this.comboRefresh.Size = new System.Drawing.Size(120, 21);
             this.comboRefresh.TabIndex = 1;
@@ -961,7 +993,7 @@ partial class Form1
             // lblGameLang
             // 
             this.lblGameLang.AutoSize = true;
-            this.lblGameLang.Location = new System.Drawing.Point(235, 558);
+            this.lblGameLang.Location = new System.Drawing.Point(235, 588);
             this.lblGameLang.Name = "lblGameLang";
             this.lblGameLang.Size = new System.Drawing.Size(89, 13);
             this.lblGameLang.TabIndex = 95;
@@ -970,7 +1002,7 @@ partial class Form1
             // comboGameLang
             // 
             this.comboGameLang.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-            this.comboGameLang.Location = new System.Drawing.Point(330, 555);
+            this.comboGameLang.Location = new System.Drawing.Point(330, 585);
             this.comboGameLang.Name = "comboGameLang";
             this.comboGameLang.Size = new System.Drawing.Size(118, 21);
             this.comboGameLang.TabIndex = 96;
@@ -1034,36 +1066,6 @@ partial class Form1
             this.comboShadow.Size = new System.Drawing.Size(135, 21);
             this.comboShadow.TabIndex = 97;
             // 
-            // lblFog
-            // 
-            this.lblFog.AutoSize = true;
-            this.lblFog.Location = new System.Drawing.Point(236, 585);
-            this.lblFog.Name = "lblFog";
-            this.lblFog.Size = new System.Drawing.Size(100, 13);
-            this.lblFog.TabIndex = 100;
-            this.lblFog.Text = "Fog/World Visibility:";
-            // 
-            // trackFog
-            // 
-            this.trackFog.AutoSize = false;
-            this.trackFog.LargeChange = 2;
-            this.trackFog.Location = new System.Drawing.Point(369, 584);
-            this.trackFog.Maximum = 24;
-            this.trackFog.Name = "trackFog";
-            this.trackFog.Size = new System.Drawing.Size(80, 24);
-            this.trackFog.TabIndex = 101;
-            this.trackFog.TickStyle = System.Windows.Forms.TickStyle.None;
-            this.trackFog.Value = 22;
-            // 
-            // lblFogValue
-            // 
-            this.lblFogValue.Location = new System.Drawing.Point(338, 585);
-            this.lblFogValue.Name = "lblFogValue";
-            this.lblFogValue.Size = new System.Drawing.Size(32, 13);
-            this.lblFogValue.TabIndex = 102;
-            this.lblFogValue.Text = "1.00";
-            this.lblFogValue.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
-            // 
             // lblLineGap
             // 
             this.lblLineGap.AutoSize = true;
@@ -1110,9 +1112,6 @@ partial class Form1
             // Form1
             // 
             this.ClientSize = new System.Drawing.Size(454, 642);
-            this.Controls.Add(this.lblFog);
-            this.Controls.Add(this.trackFog);
-            this.Controls.Add(this.lblFogValue);
             this.Controls.Add(this.lblLineGap);
             this.Controls.Add(this.comboLineGap);
             this.Controls.Add(this.lblMinimap);
@@ -1139,6 +1138,9 @@ partial class Form1
             this.Controls.Add(this.audioLabel);
             this.Controls.Add(this.lblRayTracing);
             this.Controls.Add(this.comboRayTracing);
+            this.Controls.Add(this.lblFogMode);
+            this.Controls.Add(this.comboFog);
+            this.Controls.Add(this.chkWorldVis);
             this.Controls.Add(this.comboAudioOut);
             this.Controls.Add(this.btnReset);
             this.Controls.Add(this.btnBug);
@@ -1202,7 +1204,6 @@ partial class Form1
             ((System.ComponentModel.ISupportInitialize)(this.banner)).EndInit();
             this.pgxpPanel.ResumeLayout(false);
             this.loggingPanel.ResumeLayout(false);
-            ((System.ComponentModel.ISupportInitialize)(this.trackFog)).EndInit();
             this.ResumeLayout(false);
             this.PerformLayout();
 
