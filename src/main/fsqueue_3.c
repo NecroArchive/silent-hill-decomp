@@ -328,9 +328,33 @@ static int Loose_ResolveCase(const char* path, char* out, size_t outSize)
 /* fopen a loose file, retrying case-insensitively on a miss (Linux). On
  * Windows/macOS the first fopen already matches any case, so the fallback is
  * compiled out / never taken. */
+/* A language pack's own copy of a game file (gamedata/lang/<code>/...), the
+ * disc region's folder first: the PAL title logo is a different image. */
+static FILE* Loose_LangFOpen(const char* path, const char* mode)
+{
+    const char* dir = Pc_LangPackOverlayDir();
+    char        p[300];
+    FILE*       f;
+
+    if (dir == NULL || mode[0] != 'r' || strncmp(path, "gamedata/", 9) != 0)
+        return NULL;
+    snprintf(p, sizeof(p), "%s/%s/%s", dir, (g_GameRegion == Region_EUR) ? "pal" : "usa", path + 9);
+    f = fopen(p, mode);
+    if (f == NULL)
+    {
+        snprintf(p, sizeof(p), "%s/%s", dir, path + 9);
+        f = fopen(p, mode);
+    }
+    return f;
+}
+
 static FILE* Loose_FOpen(const char* path, const char* mode)
 {
-    FILE* f = fopen(path, mode);
+    FILE* f = Loose_LangFOpen(path, mode);
+
+    if (f != NULL)
+        return f;
+    f = fopen(path, mode);
 #ifndef _WIN32
     if (f == NULL)
     {
@@ -1431,6 +1455,7 @@ bool Fs_QueuePostLoadTim(s_FsQueueEntry* entry)
             }
         }
         int registered = 0;
+        int looseRowsApplied = 0;
         /* Ownership is enforced inside HiresPending_PopPath now (file-keyed +
          * name-checked), so every pop site is covered, not just this one. */
         int perRow = Loose_HasPerRow(loosePath);
@@ -1495,7 +1520,6 @@ bool Fs_QueuePostLoadTim(s_FsQueueEntry* entry)
                  * modder supplied ("{base}.pNN.png"); untouched rows keep the
                  * disc art. This is what recolours a whole multi-CLUT monster
                  * region-by-region. */
-                int looseRowsApplied = 0;
                 if (perRow)
                 {
                     int rows = (haveClut && tim.crect != NULL) ? (int)clutRect.h : 1;
@@ -1571,27 +1595,37 @@ bool Fs_QueuePostLoadTim(s_FsQueueEntry* entry)
                  * tim.paddr and tim.caddr point INTO entry->externalData, which the
                  * queue hands to the next file it reads, so the retain COPIES both
                  * blocks rather than holding pointers. */
-                /* The texture tool shows and saves the disc art, so once it has
-                 * been opened the art is kept with no pack installed too. */
-                if (!looseRowsApplied && (TexPack_HasEntries() || g_PcTextureToolUsed))
+            }
+            /* The disc art is kept for every slot. A pack composes from it; the
+             * texture tool saves and shows it. Kept only once the tool had been
+             * opened, a texture loaded before that could only be saved as drawn
+             * (the replacement, not the original) and its original never shown
+             * until the room was loaded again. A TIM's blocks are a few tens of
+             * KB, under the retain cap. */
+            {
+                int  clutW = (tim.caddr != NULL && tim.crect != NULL) ? (int)tim.crect->w : 0;
+                int  rows  = (haveClut && tim.crect != NULL) ? (int)clutRect.h : 1;
+                char timName[16] = { 0 };
+
+                if (rows < 1) rows = 1;
+                if (rows > HIRES_POOL_MAX_ROWS) rows = HIRES_POOL_MAX_ROWS;
+
+                if (FSQ_INFO_VALID(entry->info))
                 {
-                    int  clutW = (tim.caddr != NULL && tim.crect != NULL) ? (int)tim.crect->w : 0;
-                    int  rows  = (haveClut && tim.crect != NULL) ? (int)clutRect.h : 1;
-                    char timName[16] = { 0 };
+                    Fs_GetFileInfoName(timName, entry->info);
+                }
 
-                    if (rows < 1) rows = 1;
-                    if (rows > HIRES_POOL_MAX_ROWS) rows = HIRES_POOL_MAX_ROWS;
-
-                    if (FSQ_INFO_VALID(entry->info))
-                    {
-                        Fs_GetFileInfoName(timName, entry->info);
-                    }
-
-                    TexPackLazy_RegisterSlotSource(
-                        slotId, timName,
-                        (const unsigned char*)tim.paddr, (int)pixelRect.w, (int)pixelRect.h,
-                        (const unsigned short*)tim.caddr, clutW, rows,
-                        discBitDepth, nativeW, nativeH);
+                TexPackLazy_RegisterSlotSource(
+                    slotId, timName,
+                    (const unsigned char*)tim.paddr, (int)pixelRect.w, (int)pixelRect.h,
+                    (const unsigned short*)tim.caddr, clutW, rows,
+                    discBitDepth, nativeW, nativeH);
+                if (registered || looseRowsApplied || !TexPack_HasEntries())
+                {
+                    /* Nothing for a pack to compose: no pack, or an explicit
+                     * loose replacement, which wins over one. */
+                    extern void TexPackLazy_MarkToolOnly(int slotId);
+                    TexPackLazy_MarkToolOnly(slotId);
                 }
             }
         }
