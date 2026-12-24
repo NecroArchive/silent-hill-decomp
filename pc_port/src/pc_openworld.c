@@ -141,7 +141,7 @@ typedef struct
  *    north wall (23.2); points 5 (140,23.2) / 3 (-19.7,-68.9) give
  *    (+159.7, +92.1). Its porch floor is 0.6u above its own datum while the
  *    hall floor is that room's datum, so the yard also drops by 0.6.
- * Geometry/collision figures come from the SC IPDs (scratchpad ow_dump2.py).
+ * Geometry/collision figures come from the SC IPDs (tools/openworld_dump.py).
  * ---------------------------------------------------------------------- */
 
 static const s_OwRect s_m1s00HallScope[] = {

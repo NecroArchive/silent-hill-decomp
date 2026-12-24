@@ -1,5 +1,8 @@
 # Open World Experiment (openworld branch)
 
+Working notes. For an introduction to the method, start with
+[`OpenWorld_Guide.md`](OpenWorld_Guide.md).
+
 Status: hall + lobby + courtyard + swinging doors TESTED GOOD (2026-09-08).
 Second pass tested: camera, black patches and bleed fixed. Third pass BUILT,
 AWAITING TEST: glass mirrored too, north-corridor weather, visible map pickup,
@@ -199,8 +202,8 @@ collision; the doorway lines are already open.
   doors (DOOR9_HI at x 123.9 / 143.2) are still teleports.
 - Extending: each new room = one `s_OwIsland` (offset from its door pair's map
   points, scope rects from its inner wall outline, the door lines from the
-  collision dump, cut boxes/hides from the model list). `scratchpad/sc_dump.py`
-  in the TrenchBroom repo's `sh1fmt` parser prints all of it per chunk. Rooms
+  collision dump, cut boxes/hides from the model list). `pc_port/tools/openworld_dump.py`
+  prints all of it per chunk. Rooms
   with hard-coded positions in map code (e.g. `Map_WorldObjectsInit`) are
   covered by the `WorldGfx_ObjectAdd` hook; other hard-coded coordinates in
   event functions are not.
