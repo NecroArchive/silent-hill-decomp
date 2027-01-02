@@ -904,6 +904,13 @@ void PcConfig_Load(const char* path)
         {
             g_PcConfig.gamepadIcons = InputGlyphs_ClampSet(atoi(value));
         }
+        else if (strcmp(key, "pack_font") == 0)
+        {
+            /* font_region.c: 1 = a font image in gamedata/load always replaces the
+             * built-in font, as before; 0 = only a font the player chose does. */
+            extern int g_PcPackFont;
+            g_PcPackFont = (atoi(value) != 0);
+        }
         else if (strcmp(key, "whole_map_exteriors") == 0)
         {
             int v = atoi(value);

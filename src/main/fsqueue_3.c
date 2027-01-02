@@ -366,6 +366,17 @@ static FILE* Loose_FOpen(const char* path, const char* mode)
     return f;
 }
 
+/* Whether the language pack in use has its own copy of this loose file. */
+int Pc_LooseIsLangFile(const char* path)
+{
+    FILE* f = Loose_LangFOpen(path, "rb");
+
+    if (f == NULL)
+        return 0;
+    fclose(f);
+    return 1;
+}
+
 /* pc_big_lm.c probes the same loose namespace; export the open so the Linux
  * case-insensitive fallback lives in one place. */
 FILE* Pc_LooseFOpen(const char* path, const char* mode)
@@ -796,11 +807,15 @@ bool Fs_QueueTickRead(s_FsQueueEntry* entry)
          *   2. "<basename>.png"   e.g. DRU02F.png       (extension replaced —
          *      the intuitive name for replacing DRU02F.TIM with a PNG). */
         int pngOverride = 0;
+        /* A texture pack's enlarged copy of the letters is not a font pack
+         * (Font_LoosePackIgnored): the disc's own atlas loads, and the
+         * built-in font draws over it. */
+        const int looseOff = (int)(file - &g_FileTable[0]) == FILE_1ST_FONT16_TIM && Font_LoosePackIgnored();
         /* Only TIM reads run Fs_QueuePostLoadTim — the sole pop site for the
          * hi-res stash. Probing for a non-TIM entry both leaks a HiresPending
          * slot forever and lets a texture pack's stem PNG (CHARA/HERO.png)
          * suppress the loose byte-replace of a same-stem ILM. */
-        if (entry->postLoad == FsQueuePostLoadType_Tim)
+        if (entry->postLoad == FsQueuePostLoadType_Tim && !looseOff)
         {
             char pngPath[176];
             FILE* pf;
@@ -881,7 +896,7 @@ bool Fs_QueueTickRead(s_FsQueueEntry* entry)
             }
         }
 
-        lf = pngOverride ? NULL : Loose_FOpen(loosePath, "rb");
+        lf = (pngOverride || looseOff) ? NULL : Loose_FOpen(loosePath, "rb");
         if (lf != NULL)
         {
             size_t bufSize = (size_t)ALIGN(file->blockCount * FS_BLOCK_SIZE, FS_SECTOR_SIZE);
