@@ -496,7 +496,9 @@ void func_8005E89C(void) // 0x8005E89C
 
         if (D_800C42E8[i].field_0 != 0)
         {
-            if (D_800C42E8[i].field_1 == 6)
+            /* `Chara_NpcIdxGet`'s answer for the player is the slot count: 6 on the
+             * console, 32 here, where a plain 6 is an enemy. */
+            if (D_800C42E8[i].field_1 == ARRAY_SIZE(g_SysWork.npcs))
             {
                 chara = &g_SysWork.playerWork.player;
             }
