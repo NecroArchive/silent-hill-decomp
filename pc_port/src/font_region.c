@@ -2044,6 +2044,22 @@ static int FontFaceWanted(void)
  * either region, a language pack's own, or any with pack_font = 1. */
 int g_PcPackFont = 0;
 
+/* A texture pack's copy of the letters, matched by hash (gamedata/texturemods),
+ * is never a font the player chose. */
+int Font_PackLettersOff(void)
+{
+    static int s_logged;
+
+    if (g_PcPackFont)
+        return 0;
+    if (!s_logged)
+    {
+        s_logged = 1;
+        SH_LOG("[FONT] texture packs do not replace the game's letters (pack_font = 1 lets them)");
+    }
+    return 1;
+}
+
 int Font_LoosePackIgnored(void)
 {
     static const char* const FORMS[] = { HD_FONT_PATH, "gamedata/load/1ST/FONT16.TIM",

@@ -153,6 +153,8 @@ void Font_DefaultFaceRefresh(int force);
 /* 1 = the font image in gamedata/load is a texture pack's copy of the letters
  * and is left unused (font_region.c). */
 int  Font_LoosePackIgnored(void);
+/* 1 = a texture pack's hashed copy of FONT16 is not composed (font_region.c). */
+int  Font_PackLettersOff(void);
 
 /* The 84 base cells of a freshly read FONT16 are the retail Latin ones. */
 int  Font_AtlasIsRetailLatin(const void* pixels, int widthWords, int height);

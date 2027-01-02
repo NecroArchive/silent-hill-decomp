@@ -1916,7 +1916,14 @@ bool Fs_QueuePostLoadTim(s_FsQueueEntry* entry)
          * different pack palette, so match and compose per row and register
          * each under its own clut coordinate; rows without pack entries
          * simply fall back to the native art. */
-        if (!looseHires && discBitDepth > 0 && TexPack_HasEntries())
+        if (!looseHires && discBitDepth > 0 && TexPack_HasEntries() &&
+            /* Not the letters: a pack that upscales every texture has the font
+             * among them by its hash, which nobody looking through the pack can
+             * find, and enlarged disc letters are worse than the disc's own and
+             * than the built-in font they kept from drawing. A font mod is a
+             * loose file and was handled above. */
+            !(FSQ_INFO_VALID(entry->info) && (int)(entry->info - &g_FileTable[0]) == FILE_1ST_FONT16_TIM &&
+              Font_PackLettersOff()))
         {
             int clutW = (haveClut && tim.crect != NULL) ? (int)tim.crect->w : 0;
             int rows  = haveClut ? (int)clutRect.h : 1;
